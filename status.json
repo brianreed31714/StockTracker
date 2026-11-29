@@ -1,6 +1,9 @@
 {
   "broker_trade_health_verified": false,
-  "daily_review_task_status": "UNVERIFIED",
+  "daily_review_last_run_utc": "2026-11-27T21:35:01+00:00",
+  "daily_review_last_task_result": 0,
+  "daily_review_task_state": "Ready",
+  "daily_review_task_status": "TASK_NAME_OBSERVED",
   "eod_notification_receipt": {
     "device_delivery_verified": false,
     "observed_at_utc": "2026-11-27T21:36:26.879595+00:00",
@@ -14,7 +17,7 @@
   "git_head": "2d32785df933b5b53e34162e4d3d0ead511f8a4a",
   "in_memory_trader_digest_verified": false,
   "loaded_dependencies_verified": false,
-  "observed_at_utc": "2026-11-29T17:11:04.911716+00:00",
+  "observed_at_utc": "2026-11-29T17:13:40.548517+00:00",
   "post_sync_eod_verified": false,
   "process_identity_observed": false,
   "processes_stable": false,
