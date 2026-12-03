@@ -19,12 +19,12 @@
   "git_head": "2a2d6d050684e79c7065261196f2b0a29925faae",
   "in_memory_trader_digest_verified": false,
   "loaded_dependencies_verified": false,
-  "observed_at_utc": "2026-12-03T21:36:52.265020+00:00",
+  "observed_at_utc": "2026-12-03T21:38:08.711714+00:00",
   "post_sync_eod_verified": false,
   "process_identity_observed": true,
-  "processes_stable": false,
+  "processes_stable": true,
   "project": "StockTracker",
   "schema": "stocktracker_windows_attestation_v1",
   "source_code_synced": true,
-  "state": "CODE_SYNCED_PROCESS_OBSERVED"
+  "state": "HOST_PROCESSES_STABLE_SOURCE_ONLY"
 }
