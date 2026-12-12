@@ -302,6 +302,39 @@ def git(*args):
     return result.stdout.strip()
 
 
+def publish_commit(parent, allowed):
+    """Retry this exact allowlisted child only while the remote remains at parent."""
+    import time
+
+    def command(*args):
+        try:
+            result = subprocess.run(["git", *args], cwd=ROOT, text=True,
+                                    capture_output=True, timeout=25)
+        except subprocess.TimeoutExpired:
+            return None
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    head = command("rev-parse", "HEAD")
+    if not head or command("rev-parse", "HEAD^") != parent:
+        raise RuntimeError("Publication parent changed")
+    paths = command("diff", "--no-renames", "--name-only", parent, head)
+    if not paths or not set(paths.splitlines()).issubset(allowed):
+        raise RuntimeError("Publication commit outside allowlist")
+    for delay in (0, 2, 5, 10):
+        if delay:
+            time.sleep(delay)
+        remote = command("ls-remote", "--exit-code", "origin", "refs/heads/main")
+        if remote is None:
+            continue
+        if remote.split() == [head, "refs/heads/main"]:
+            return
+        if remote.split() != [parent, "refs/heads/main"]:
+            raise RuntimeError("Remote main changed. Reconcile via PR")
+        if delay != 10:
+            command("push", "origin", head + ":refs/heads/main")
+    raise RuntimeError("Remote publication unconfirmed. Retain local commit for reconciliation")
+
+
 def validate_git_safe(day):
     if git("branch", "--show-current") != "main":
         raise RuntimeError("Summary publication requires main")
@@ -351,9 +384,10 @@ def publish(runtime_root, *, commit=True):
         if not staged.issubset(allowed):
             raise RuntimeError("Staged changes outside summary allowlist")
         if staged:
+            parent = git("rev-parse", "HEAD")
             git("commit", "-m", "Publish allowlisted StockTracker paper summary " + date_text)
             # Never run git pull, force push, rebase, or reset from the review.
-            git("push", "origin", "HEAD:main")
+            publish_commit(parent, allowed)
     return data
 
 
