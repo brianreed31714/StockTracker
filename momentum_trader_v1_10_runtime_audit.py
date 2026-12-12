@@ -1854,4 +1854,37 @@ def main():
             log.exception("Scheduler cycle failed")
             time.sleep(30)
 
-if __name__=="__main__": main()
+def record_loaded_paper_code(module_code):
+    """Local startup evidence for independent comparison to compiled release blobs."""
+    import hashlib
+    import marshal
+    import sys
+    import types
+
+    def digest(code):
+        return hashlib.sha256(marshal.dumps(code, 2)).hexdigest()
+
+    def functions(module):
+        return {name: digest(fn.__code__) for name, fn in vars(module).items()
+                if isinstance(fn, types.FunctionType) and fn.__module__ == module.__name__}
+
+    receipt = {
+        "pid": os.getpid(), "started": utc_now().isoformat(),
+        "paper": PAPER_ONLY and str(getattr(trading._base_url, "value", trading._base_url)).rstrip("/") == "https://paper-api.alpaca.markets",
+        "module": digest(module_code),
+        "dependencies": {mod.__name__: functions(mod) for mod in
+                         (zpta_specialist, sys.modules[review_retry_decision.__module__])},
+    }
+    target = BASE_DIR / "deploy" / "state" / "paper_startup.json"
+    tmp = target.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(receipt), encoding="utf-8")
+    os.replace(tmp, target)
+
+
+if __name__ == "__main__":
+    import sys
+    try:
+        record_loaded_paper_code(sys._getframe().f_code)
+    except Exception:
+        log.exception("Local paper startup evidence unavailable")
+    main()
