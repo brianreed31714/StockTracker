@@ -1,6 +1,10 @@
 {
   "proposal_id": "P-STOCK-20261116-02",
-  "status": "READY_TO_DEPLOY",
+  "status": "DEPLOYED",
+  "reconciliation": {
+    "recorded_status": "DEPLOYED",
+    "evidence": "2026-12-12 host processed request and active manifest match this proposal and commit. Historical deployment only, runtime verification remains separate."
+  },
   "commit": "538670a96eeb22c9f0812433fe0600d50648f006",
   "components": ["trader", "geo_feed", "dashboard"],
   "files": {

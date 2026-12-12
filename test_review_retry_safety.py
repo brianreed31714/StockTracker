@@ -202,6 +202,18 @@ class TraderScheduleTests(unittest.TestCase):
         exec(compile(ast.Module(body=[node], type_ignores=[]), "<trader pure test>", "exec"), self.namespace)
         self.fn = self.namespace["post_close_review_due_target"]
 
+    def test_review_cannot_claim_premarket_or_intraday_wake(self):
+        eastern = self.namespace["ZoneInfo"]("America/New_York")
+        for month, day, hour in [(12, 14, 21), (3, 9, 20), (11, 2, 21), (11, 27, 18)]:
+            self.close = datetime(2026, month, day, hour, tzinfo=timezone.utc)
+            for h, m in [(0, 1), (8, 30), (9, 29), (9, 30), (12, 59)]:
+                self.assertIsNone(self.fn(datetime(2026, month, day, h, m, tzinfo=eastern)))
+            self.assertIsNone(self.fn(self.close - timedelta(seconds=1)))
+            expected = datetime(2026, month, day, 16, 35, tzinfo=eastern)
+            self.assertEqual(self.fn(self.close), expected)
+        self.close = None
+        self.assertIsNone(self.fn(datetime(2026, 12, 12, 8, tzinfo=eastern)))
+
     def test_failed_review_defers_to_cooldown(self):
         now = self.close+timedelta(minutes=15)
         self.state = {"review_date":DATE, "status":"FAILED", "attempts":1,
