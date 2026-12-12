@@ -1259,7 +1259,9 @@ def post_close_review_due_target(now_et):
     if decision["action"] == "SKIP":
         return None
     close_utc = market_session_close_utc(now_et.date())
-    if close_utc is None:
+    # A closed broker clock also describes premarket. Do not let today's
+    # afternoon review displace premarket checks or the broker's next open.
+    if close_utc is None or now_et.astimezone(timezone.utc) < close_utc:
         return None
     # Regular sessions close at 13:00 Pacific. Start EOD at 13:35 Pacific
     # (35 minutes after close), and never start before that local clock time
