@@ -188,6 +188,9 @@
         "test_invested_capital_history.py",
         "review_delivery.py",
         "test_review_delivery.py",
+        "stock_close.py",
+        "stock_snapshot.py",
+        "test_stock_close.py",
         ".github/workflows/review-delivery.yml"
       ],
       "health": {
