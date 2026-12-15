@@ -6,6 +6,23 @@ StockTracker, CryptoTracker and the ZPTA sleeve using a single dated receipt.
 The legacy in-engine performance push is disabled to prevent an overlapping
 notification. Research/model-review generation remains independent.
 
+The standalone StockTracker paper close candidate is inactive. It has no
+sender or scheduler. Use a read-only transaction on the StockTracker ledger,
+the broker's dated regular session including any early close, and fresh
+paper orders and positions with `stock_snapshot.collect`. Pass that result
+to `stock_close.render`. Only the ten configured equities and ETFs can
+affect momentum totals. Shadow activity is shown separately. The ledger
+must belong exclusively to the momentum executor. Historical position
+attribution cannot be inferred from a shared account.
+
+Before an approved handoff, reconcile existing receipts and pending attempts,
+validate the exact final text and call `reserve` with a persistent shared
+directory and current aware timestamp. Keep the dated lock on any uncertain
+outcome. A lock proves reservation only. Confirm the destination separately.
+The window ends ten minutes after the calendar close. Do not activate a
+second sender alongside existing delivery. CI, review, release approval
+and a coordinated cutover are still required.
+
 Paper-only multi-asset momentum research system, geo/oil feed, shadow
 research models, review pipeline, supervisor and read-only dashboard.
 
