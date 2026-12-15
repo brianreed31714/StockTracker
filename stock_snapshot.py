@@ -38,6 +38,12 @@ def collect(db, config, session, observed, positions, orders):
         activity[strategy] = dict(source="StockTracker", symbols=sorted(REGISTRY[strategy]),
                                   count=len(times), latest=max(times, default=None))
 
+    observations = {}
+    for strategy, table in (("Financial leverage", "financial_leverage_shadow"),
+                            ("ZPTA", "zpta_observations")):
+        observations[strategy] = db.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE julianday(ts) BETWEEN julianday(?) AND julianday(?)",
+            (start.isoformat(), close.isoformat())).fetchone()[0]
     require(len(orders) < 500)
     broker = {}
     for order in orders:
@@ -63,4 +69,5 @@ def collect(db, config, session, observed, positions, orders):
         holdings.append(dict(source="StockTracker", strategy="Momentum", symbol=position["symbol"],
                              qty=Decimal(position["qty"]), unrealized=Decimal(position["unrealized_pl"])))
     return dict(source="StockTracker", paper=True, symbols=symbols, open=start, close=close,
-                observed=observed, activity=activity, fills=fills, positions=holdings)
+                observed=observed, activity=activity, fills=fills, positions=holdings,
+                observations=observations)

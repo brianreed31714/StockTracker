@@ -14,6 +14,7 @@ def sample(hour=16):
         return dict(source="StockTracker", strategy="Momentum", symbol="AAPL",
                     id=str(i), ts=close-timedelta(minutes=3-i), side=side, qty=1, price=price)
     return dict(source="StockTracker", paper=True, symbols=sorted(UNIVERSE),
+                observations={"Financial leverage": 0, "ZPTA": 0},
                 open=close.replace(hour=9, minute=30), close=close, observed=close,
                 fills=[fill(1,"buy",100), fill(2,"sell",101)], positions=[],
                 activity={name:dict(source="StockTracker", symbols=sorted(symbols),
@@ -28,6 +29,8 @@ class CloseTests(unittest.TestCase):
             CREATE TABLE decisions(symbol, ts);
             CREATE TABLE regime_decision_shadow(symbol, ts);
             CREATE TABLE financial_leverage_signals(candidate, ts);
+            CREATE TABLE financial_leverage_shadow(ts);
+            CREATE TABLE zpta_observations(ts);
             CREATE TABLE zpta_shadow_trades(entry_ts);
             CREATE TABLE fills(alpaca_order_id,ts,symbol,side,qty,price);
             CREATE TABLE combined_metrics(total);
@@ -83,6 +86,8 @@ class CloseTests(unittest.TestCase):
         data["activity"]["ZPTA"].update(count=None, latest=None)
         data["activity"]["Momentum"]["latest"] -= timedelta(minutes=9)
         self.assertIn("unknown shadow entries", render(data))
+        self.assertIn("Financial leverage | DATA GAP", render(data))
+        self.assertIn("ZPTA | DATA GAP", render(data))
         self.assertIn("missing or stale", render(data))
         del data["activity"]["Regime"]
         with self.assertRaises(ValueError):

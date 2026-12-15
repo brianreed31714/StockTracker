@@ -41,7 +41,7 @@ def exact(row, keys):
 
 def render(snapshot):
     """Validate the entire source before computing any totals. No arbitrary prose."""
-    exact(snapshot, "source paper open close observed symbols fills positions activity")
+    exact(snapshot, "source paper open close observed symbols fills positions activity observations")
     require(snapshot["source"] == "StockTracker" and snapshot["paper"] is True)
     symbols = snapshot["symbols"]
     require(len(symbols) == len(UNIVERSE) and set(symbols) == UNIVERSE)
@@ -50,6 +50,9 @@ def render(snapshot):
     require(start.astimezone(NY).date() == day and start < close <= observed)
     require(observed <= close + timedelta(minutes=10))
     activity = snapshot["activity"]
+    observations = snapshot["observations"]
+    require(type(observations) is dict and observations.keys() == {"Financial leverage", "ZPTA"})
+    require(all(type(v) is int and v >= 0 for v in observations.values()))
     require(type(activity) is dict and activity.keys() == REGISTRY.keys())
     for name, row in activity.items():
         exact(row, "source symbols count latest")
@@ -122,6 +125,10 @@ def render(snapshot):
         n = row["count"]
         stamp = local(row["latest"]) + " PT" if n else "unavailable"
         lines.append(f"{name} | {n if n is not None else 'unknown'} {unit}, latest {stamp}")
+        if name in observations:
+            rows = observations[name]
+            lines.append(f"{name} | {rows} observations" if rows else
+                         f"{name} | DATA GAP, no observations. Signal coverage unknown.")
     last = activity["Momentum"]["latest"]
     health = "recent" if last and close - instant(last) <= timedelta(minutes=5) else "missing or stale"
     lines += [f"Decision heartbeat {health}. Full feed continuity unverified.",
