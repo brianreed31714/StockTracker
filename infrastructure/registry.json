@@ -240,6 +240,7 @@
       "source_files": [
         "zpta_specialist_v0_1.py",
         "zpta_research_runtime.py",
+        "research/zpta_capture.py",
         "research/zpta_opportunity_audit.py"
       ],
       "health": {
