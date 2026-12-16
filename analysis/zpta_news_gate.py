@@ -23,6 +23,9 @@ def require(ok):
 
 
 def stamp(s):
+    # Never truncate provider precision onto a decision cutoff or reorder stories.
+    require(isinstance(s, str) and re.fullmatch(
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6}0{0,3})?(?:Z|[+-]\d\d:\d\d)", s))
     dt = datetime.fromisoformat(s)
     require(dt.utcoffset() is not None)
     return dt.astimezone(timezone.utc)

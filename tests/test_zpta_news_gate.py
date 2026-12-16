@@ -37,6 +37,17 @@ class GateTests(unittest.TestCase):
         self.assertIsNone(receipt["output"])
         return receipt
 
+    def test_unrepresentable_times_fail_closed(self):
+        exact = "2026-12-15T14:45:00.000000000Z"
+        future = "2026-12-15T14:45:00.000000001Z"
+        news(story(seen=exact))
+        for item in (story(seen=future), story(published=future), story(seen=future.replace(".", ","))):
+            with self.assertRaises(ValueError):
+                news(item)
+        with self.assertRaises(ValueError):
+            news(at=future)
+        self.assertFalse(self.run_slot(dict(self.q, at=future), news())["ready"])
+
     def test_neutral_and_age(self):
         r = self.run_slot(self.q, news())
         self.assertTrue(r["ready"])
