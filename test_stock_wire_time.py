@@ -106,23 +106,27 @@ class WireTimeTests(unittest.TestCase):
 
 
 
+def create_ledger(db):
+    db.executescript("""
+        PRAGMA foreign_keys=ON;
+        CREATE TABLE fills(alpaca_order_id TEXT PRIMARY KEY,ts TEXT,symbol TEXT,side TEXT,qty REAL,price REAL);
+        CREATE TABLE decisions(symbol, ts);
+        CREATE TABLE regime_decision_shadow(symbol, ts);
+        CREATE TABLE financial_leverage_signals(candidate, ts);
+        CREATE TABLE financial_leverage_shadow(ts);
+        CREATE TABLE zpta_observations(ts);
+        CREATE TABLE zpta_shadow_trades(entry_ts);
+    """)
+
+
 class ReaderIntegrationTests(unittest.TestCase):
     """Offline bridge from raw response through portfolio accounting."""
     def setUp(self):
         from stock_close import UNIVERSE
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
-        self.db.executescript("""
-            PRAGMA foreign_keys=ON;
-            CREATE TABLE fills(alpaca_order_id TEXT PRIMARY KEY,ts TEXT,symbol TEXT,side TEXT,qty REAL,price REAL);
-            CREATE TABLE decisions(symbol, ts);
-            CREATE TABLE regime_decision_shadow(symbol, ts);
-            CREATE TABLE financial_leverage_signals(candidate, ts);
-            CREATE TABLE financial_leverage_shadow(ts);
-            CREATE TABLE zpta_observations(ts);
-            CREATE TABLE zpta_shadow_trades(entry_ts);
-            BEGIN;
-        """)
+        create_ledger(self.db)
+        self.db.execute("BEGIN")
         self.cfg = dict(TRADE_SYMBOLS=",".join(sorted(UNIVERSE)), PUSHOVER_STOCK_EOD_ENABLED="0",
                         REGIME_SHADOW_ENABLED="1", FIN_LEVERAGE_SHADOW_ENABLED="1", ZPTA_SHADOW_ENABLED="1")
         self.orders, self.parts = [], []
@@ -178,3 +182,76 @@ class ReaderIntegrationTests(unittest.TestCase):
         self.parts[0]["transaction_time"] = self.orders[0]["filled_at"] = "2026-12-16T21:00:00Z"
         with self.assertRaisesRegex(ValueError, "wire"):
             self.report("1")
+
+
+class CapturedReportTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from datetime import datetime, timezone
+        from pathlib import Path
+        from stock_close import UNIVERSE
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "paper ledger.db"
+        self.db = sqlite3.connect(self.path)
+        self.addCleanup(self.db.close)
+        create_ledger(self.db)
+        self.config = dict(TRADE_SYMBOLS=",".join(sorted(UNIVERSE)), PUSHOVER_STOCK_EOD_ENABLED="0",
+                           REGIME_SHADOW_ENABLED="1", FIN_LEVERAGE_SHADOW_ENABLED="1", ZPTA_SHADOW_ENABLED="1")
+        self.session = (datetime(2026, 12, 16, 14, 30, tzinfo=timezone.utc),
+                        datetime(2026, 12, 16, 21, tzinfo=timezone.utc))
+        self.order = dict(id="buy", symbol="NVDA", side="buy", filled_at="2026-12-16T15:00:00.123456Z",
+                          status="filled", asset_class="us_equity", filled_qty="2", filled_avg_price="100")
+
+    def capture(self):
+        self.db.execute("BEGIN")
+        return ingest_response(self.db, "buy", json.dumps(self.order).encode())
+
+    def report(self):
+        from stock_snapshot import captured_report
+        pos = dict(symbol="NVDA", asset_class="us_equity", qty="2", unrealized_pl="1.25")
+        part = dict(id="exec", order_id="buy", symbol="NVDA", side="buy",
+                    transaction_time="2026-12-16T15:00:00.124Z", activity_type="FILL", qty="2", price="100")
+        return captured_report(self.path, self.config, self.session, self.session[1],
+                               [pos], [self.order], executions=[part])
+
+    def test_committed_capture_only(self):
+        self.assertEqual(self.capture(), "INSERTED")
+        with self.assertRaisesRegex(ValueError, "wire evidence table"):
+            self.report()
+        self.db.rollback()
+        self.assertEqual(compare(self.db, self.order), "ABSENT")
+        self.assertEqual(self.capture(), "INSERTED")
+        self.db.commit()
+        self.assertIn("NVDA 2", self.report())
+        self.assertNotIn("REQUIRE_FILL_WIRE_TIME", self.config)
+
+    def test_no_downgrade_after_table_loss(self):
+        self.capture()
+        self.db.commit()
+        self.db.execute("DROP TABLE fill_wire_time")
+        for config in ({}, {"REQUIRE_FILL_WIRE_TIME": "0"}):
+            self.config.update(config)
+            with self.assertRaisesRegex(ValueError, "wire evidence table"):
+                self.report()
+
+    def test_no_backfill_of_legacy_record(self):
+        self.capture()
+        self.db.commit()
+        self.db.execute("DELETE FROM fill_wire_time")
+        self.db.commit()
+        self.assertEqual(self.capture(), "UNKNOWN_LEGACY")
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError, "wire evidence"):
+            self.report()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM fill_wire_time").fetchone()[0], 0)
+
+    def test_nonzero_tail_stays_blocked(self):
+        self.order["filled_at"] = "2026-12-16T15:00:00.123456462Z"
+        self.capture()
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError, "precision"):
+            self.report()
+        self.order["filled_at"] = "2026-12-16T15:00:00.123456Z"
+        with self.assertRaisesRegex(ValueError, "wire evidence"):
+            self.report()

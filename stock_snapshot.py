@@ -230,3 +230,26 @@ def precision_audit(listed, details, ledger, executions, start, close):
         return result
     except (KeyError, TypeError, IndexError, ArithmeticError, OverflowError) as exc:
         raise ValueError("Coverage unavailable: malformed precision evidence") from exc
+
+
+
+def captured_report(ledger_path, config, session, observed, positions, orders, *, executions):
+    """Non-dispatching entry point for prospective captured paper sessions.
+
+    The capture policy is fixed by this caller, never inferred from database
+    contents. Only committed rows are visible. No fallback to a legacy read,
+    retry, migration, reservation or send on failure.
+    """
+    from contextlib import closing
+    from pathlib import Path
+    from stock_close import render
+
+    policy = dict(config)
+    policy["REQUIRE_FILL_WIRE_TIME"] = "1"
+    uri = Path(ledger_path).resolve(strict=True).as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        snapshot = collect(db, policy, session, observed, positions, orders,
+                           executions=executions)
+        return render(snapshot)
