@@ -51,6 +51,23 @@ class CaptureReplayTests(unittest.TestCase):
                 self.put(t, **change)
                 self.assertEqual(from_capture(self.path,self.calendar,self.b)[0]["valid"],valid)
 
+    def test_bar_start_requires_exact_boundary(self):
+        t = self.times[0]
+        for suffix, valid in (("14:29:59.999999999Z", 0), ("14:30:00.000000000Z", 1),
+                              ("14:30:00.000000001Z", 0)):
+            self.put(t, bar=dict(timestamp="2026-12-15T"+suffix,open=.5,high=.51,
+                                 low=.49,close=.5,volume=100000))
+            self.assertEqual(from_capture(self.path,self.calendar,self.b)[0]["valid"],valid)
+
+    def test_collector_metadata_precision(self):
+        t = self.times[0]
+        for field in ("slot_utc", "started_utc", "received_utc"):
+            for tail, valid in ((".000000Z", 1), (".000000001Z", 0)):
+                self.put(t, **{field: "2026-12-15T15:00:00"+tail})
+                self.assertEqual(from_capture(self.path,self.calendar,self.b)[0]["valid"],valid)
+        with self.assertRaises(ValueError):
+            from_capture(self.path,self.calendar,"2026-12-15T18:00:00.000000001Z")
+
     def test_repeatable_read_only_and_time_cutoff(self):
         for t in self.times:
             self.put(t)

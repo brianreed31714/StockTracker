@@ -22,6 +22,9 @@ def boundary_stamp(value, boundary):
 
 
 def stamp(value):
+    # Producer metadata comes from datetime.isoformat, unlike provider event times.
+    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)", value):
+        raise ValueError("invalid capture timestamp or precision")
     t = datetime.fromisoformat(value)
     if t.utcoffset() is None:
         raise ValueError("timezone missing")
@@ -59,8 +62,9 @@ def paired(row, end, asof):
 
 def from_capture(path, calendar, asof, cfg=Config()):
     """Caller supplies ordered completed broker sessions; missing rows remain gaps."""
-    if asof.utcoffset() is None:
+    if not isinstance(asof, datetime) or asof.utcoffset() is None:
         raise ValueError("timezone required")
+    asof = stamp(asof.isoformat())
     sessions = list(calendar)
     bars = {}
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
