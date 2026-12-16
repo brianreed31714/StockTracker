@@ -51,6 +51,22 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(report["missed"], report["gaps"])
         self.assertEqual(report["artifact"], str(self.path.resolve()))
 
+    def test_nanosecond_cutoffs(self):
+        def run(stamp):
+            def get(url, **params):
+                obj = fixture(url, **params)
+                if url.endswith(("/quotes", "/trades", "/bars")):
+                    kind = url.split("/")[-1]
+                    obj[kind][0]["t"] = stamp if kind != "bars" else "2025-12-15T14:30:00.000000001Z"
+                return obj
+            return sample(self.slots[1], self.open, get)
+        self.assertTrue(run("2025-12-15T14:59:59.999999999Z")["valid"])
+        self.assertTrue(run("2025-12-15T15:00:00.000000000Z")["valid"])
+        row = run("2025-12-15T15:00:00.000000001Z")
+        self.assertFalse(row["valid"])
+        for key in ("trade", "quote", "bar"):
+            self.assertIsNone(row[key])
+
     def test_actual_trade(self):
         row = sample(self.slots[1], self.open, fixture)
         self.assertTrue(row["valid"])

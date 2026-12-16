@@ -1,6 +1,7 @@
 """STOCK-8. One-shot paper research sampler. No trading or delivery client."""
 import argparse
 import json
+import re
 import math
 import os
 import sqlite3
@@ -54,6 +55,17 @@ def bar(o, h, low, c, v):
     return dict(open=o, high=h, low=low, close=c, volume=v)
 
 
+def boundary_stamp(value, boundary):
+    # fromisoformat truncates nanoseconds. Never round a later print onto a cutoff.
+    match = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,9}))?(?:Z|[+-]\d\d:\d\d)", value)
+    if not match:
+        raise ValueError("invalid event timestamp")
+    t = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if t == boundary and (match[1] or "")[6:].strip("0"):
+        raise ValueError("after boundary")
+    return t
+
+
 def sample(slot, opening, get=fetch):
     flags = []
     row = dict(symbol="ZPTA", source="alpaca_otc", slot_utc=slot.astimezone(UTC).isoformat(),
@@ -91,7 +103,7 @@ def sample(slot, opening, get=fetch):
             flags.append("NO_" + kind.upper())
             return None
         x = obj[kind][0]
-        ts = datetime.fromisoformat(x["t"].replace("Z", "+00:00"))
+        ts = boundary_stamp(x["t"], slot-STEP if kind == "bars" else slot)
         if not opening <= ts <= slot:
             raise ValueError("outside session or future")
         age = (slot-ts).total_seconds()
