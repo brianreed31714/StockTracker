@@ -1,7 +1,8 @@
+import json
 import sqlite3
 import unittest
 
-from stock_wire_time import compare, ingest, instant_ns
+from stock_wire_time import compare, ingest, ingest_response, instant_ns
 
 
 class WireTimeTests(unittest.TestCase):
@@ -80,4 +81,25 @@ class WireTimeTests(unittest.TestCase):
         for suffix in ("", "-00:00", "+00:60", ".1234567890Z", "Z ", "+24:00"):
             with self.assertRaises(ValueError):
                 ingest(self.db, dict(self.order, filled_at="2026-12-16T21:00:00" + suffix))
+        self.assertEqual(compare(self.db, self.order), "ABSENT")
+
+    def test_raw_detail_before_datetime_projection(self):
+        body = json.dumps(self.order).encode()
+        self.assertEqual(ingest_response(self.db, "fixture", body), "INSERTED")
+        raw, ns = self.db.execute("SELECT raw_ts,utc_ns FROM fill_wire_time").fetchone()
+        self.assertEqual(raw, self.order["filled_at"])
+        self.assertEqual(ns % 1000, 462)
+        self.assertEqual(ingest_response(self.db, "fixture", body), "EXACT")
+        with self.assertRaises(ValueError):
+            ingest_response(self.db, "fixture", body.replace(b"500462", b"500463"))
+        self.assertEqual(compare(self.db, self.order), "EXACT")
+
+    def test_reject_ambiguous_or_lossy_input(self):
+        body = json.dumps(self.order).encode()
+        for bad in (self.order, body.decode(), b"[]", b"null", b'{"id":"fixture"}',
+                    body.replace(b"fixture", b"wrong"), b'{"filled_at":null,' + body[1:],
+                    body.replace(b'"123.23"', b"123.230000000000000001"),
+                    body.replace(b'"123.23"', b"NaN")):
+            with self.assertRaises(ValueError):
+                ingest_response(self.db, "fixture", bad)
         self.assertEqual(compare(self.db, self.order), "ABSENT")

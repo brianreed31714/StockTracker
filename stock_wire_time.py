@@ -4,6 +4,7 @@ The trusted adapter must supply the original filled order before SDK coercion.
 Store its timestamp verbatim alongside the existing six-column compatibility
 row. A later observation must never be used to populate an older fill.
 """
+import json
 import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -94,3 +95,32 @@ def ingest(db, order):
     finally:
         db.execute("RELEASE wire_insert")
     return status
+
+
+def ingest_response(db, expected_id, body):
+    """Decode one trusted paper order detail response before SDK conversion.
+
+    The caller must establish origin, successful transport and first-observation
+    timing. A byte payload alone cannot attest to any of these.
+    """
+    def unique(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError("Duplicate broker field")
+            obj[k] = v
+        return obj
+
+    def invalid(value):
+        raise ValueError("Invalid JSON number")
+
+    if type(body) is not bytes:
+        raise ValueError("Expected original response bytes")
+    order = json.loads(body.decode("utf-8"), object_pairs_hook=unique,
+                       parse_float=Decimal, parse_constant=invalid)
+    if not isinstance(order, dict) or order.get("id") != expected_id:
+        raise ValueError("Unexpected broker order")
+    try:
+        return ingest(db, order)
+    except KeyError as exc:
+        raise ValueError("Missing order field") from exc
