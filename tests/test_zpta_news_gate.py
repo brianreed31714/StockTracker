@@ -122,6 +122,21 @@ class GateTests(unittest.TestCase):
             news(old, dict(new, seen=CLOSE))
         self.assertEqual(self.run_slot(self.q,n)["evidence"], n["rows"])
 
+    def test_revision_reserves_cluster_across_sources(self):
+        first = story(seen=OPEN)
+        revision = story("Quantum computing wins contract", seen="2026-12-15T09:35:00-05:00")
+        other = dict(story("Quantum computing wins contract"), url="https://other.invalid/item")
+        feeds = {"other.invalid": [other], HOST: [revision, first]}
+        result = scan(NOW, feeds, {HOST: .8, "other.invalid": .9})
+        later, changed, original = result["rows"]
+        self.assertNotEqual(later["story_id"], changed["story_id"])
+        self.assertEqual(later["cluster"], changed["cluster"])
+        self.assertEqual([original["novelty"], changed["novelty"], later["novelty"]], [1, 0, 0])
+        self.assertEqual(result["scores"], news(first)["scores"])
+        feeds[HOST] = [first]
+        control = scan(NOW, feeds, {HOST: .8, "other.invalid": .9})
+        self.assertEqual(control["rows"][0]["novelty"], 1)
+
     def test_conflicting_first_versions(self):
         a, b = story(), story("Quantum computing wins contract")
         for n in (news(a,b), news(b,a)):

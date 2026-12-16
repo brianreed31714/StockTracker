@@ -27,3 +27,5 @@ store reports unknown coverage without creating a database. No host timer or
 network transport is enabled.
 
 Version 3 groups observations by pinned host and canonical path within the supplied history. Only the earliest observed version can earn novelty, subject to cross-source word clustering. Conflicting versions tied at first observation receive no credit. Rows preserve story and version hashes and both first-seen times. Future observations invalidate the batch. Longer-term identity beyond supplied history remains unverified.
+
+A revision that earns zero novelty still reserves its normalized word cluster. This prevents a later syndicated copy from earning fresh credit on a different host or path. It may also suppress an independent story that uses the same words. Treat that potential undercount as a limitation when comparing outcomes.
