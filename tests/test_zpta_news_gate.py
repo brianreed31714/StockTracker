@@ -1,0 +1,117 @@
+"""Synthetic fixtures only. No market observations or network access."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from analysis.zpta_news_gate import SIGNALS, scan, evaluate
+
+HOST = "fixture.invalid"
+POLICY = {HOST: .8}
+OPEN = "2026-12-15T09:30:00-05:00"
+CLOSE = "2026-12-15T13:00:00-05:00"
+NOW = "2026-12-15T09:45:00-05:00"
+
+
+def story(title="Quantum computing wins", published=OPEN, seen=NOW):
+    return dict(headline=title, url="https://fixture.invalid/one", published=published, seen=seen)
+
+
+def news(*items, at=NOW):
+    return scan(at, {HOST: list(items)}, POLICY)
+
+
+class GateTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.db = Path(directory.name) / "paper.db"
+        self.q = dict(symbol="ZPTA", ok=True, price=1, at=OPEN,
+                      signals={s: s == "streak" for s in SIGNALS})
+
+    def run_slot(self, q, n, at=NOW):
+        with patch("socket.socket.connect", side_effect=AssertionError) as connect:
+            receipt = evaluate(self.db, at, (OPEN, CLOSE), q, n, POLICY)
+            connect.assert_not_called()
+        self.assertEqual(receipt["calls"], 0)
+        self.assertIsNone(receipt["output"])
+        return receipt
+
+    def test_neutral_and_age(self):
+        r = self.run_slot(self.q, news())
+        self.assertTrue(r["ready"])
+        self.assertEqual(r["quant_age_s"], 900)
+        self.assertEqual(r["coverage"], "neutral")
+        self.assertTrue(r["baseline"]["streak"])
+        self.assertFalse(r["comparisons"]["combined/1h"]["confirmed"])
+
+    def test_missing_news_preserves_control(self):
+        r = self.run_slot(self.q, None)
+        self.assertFalse(r["ready"])
+        self.assertEqual(r["baseline"], self.q["signals"])
+        self.assertNotIn("coverage", r)
+
+    def test_partial_feed_outage(self):
+        with self.assertRaises(ValueError):
+            scan(NOW, {HOST: None}, POLICY)
+
+    def test_missing_quant(self):
+        self.assertFalse(self.run_slot(None, news())["ready"])
+
+    def test_tampering(self):
+        n = news()
+        n["scores"]["ai"]["1"] = 12
+        self.assertFalse(self.run_slot(self.q, n)["ready"])
+
+    def test_stale(self):
+        r = self.run_slot(self.q, news(), "2026-12-15T10:15:00-05:00")
+        self.assertEqual(len(r["reasons"]), 2)
+        self.assertFalse(r["ready"])
+
+    def test_future(self):
+        self.assertFalse(self.run_slot(dict(self.q, at=CLOSE), news(at=CLOSE))["ready"])
+        with self.assertRaises(ValueError):
+            news(story(seen=CLOSE))
+        with self.assertRaises(ValueError):
+            news(story(published=CLOSE))
+
+    def test_invalid_number(self):
+        self.assertFalse(self.run_slot(dict(self.q, price=float("nan")), news())["ready"])
+
+    def test_early_close(self):
+        self.assertFalse(self.run_slot(dict(self.q, at=CLOSE), news(at=CLOSE), CLOSE)["ready"])
+
+    def test_duplicate_slot(self):
+        a = self.run_slot(None, None)
+        b = self.run_slot(self.q, news(), "2026-12-15T14:45:00Z")
+        self.assertEqual(a, b)
+
+    def test_spam_and_ambiguity(self):
+        self.assertEqual(news(story("Quantum leap"), story("AI wins"),
+                              story("Buy now AI chips"), story("ZPTA wins"),
+                              story(published="2026-12-01T00:00:00Z"))["status"], "neutral")
+
+    def test_direct(self):
+        n = scan(NOW, {HOST: [story("Fixture Company wins")]}, POLICY, issuer="Fixture Company")
+        self.assertEqual(n["rows"][0]["topic"], "direct")
+
+    def test_cluster_and_channels(self):
+        n = news(story(), story("Quantum computing wins!"), story("AI chips delay"),
+                 story("Federal Reserve meets"))
+        self.assertEqual([r["sentiment"] for r in n["rows"]], [1, 1, -1, 0])
+        self.assertEqual(sum(r["novelty"] for r in n["rows"]), 3)
+        self.assertAlmostEqual(n["scores"]["quantum"]["1"], .8 * 2 ** -.25)
+        r = self.run_slot(self.q, n)
+        self.assertEqual(r["comparisons"]["combined/4h"]["confirmed"], ["streak"])
+        self.assertFalse(r["comparisons"]["direct/4h"]["confirmed"])
+
+    def test_eod_and_model(self):
+        from analysis.zpta_news_gate import stock_eod, candidate_supported
+        self.run_slot(self.q, news(story()))
+        report = stock_eod(self.db, (OPEN, CLOSE))
+        self.assertEqual(report["expected_slots"], 14)
+        self.assertEqual(report["logged_slots"], 1)
+        self.assertEqual(report["combined_4h_confirmations"], 1)
+        self.assertFalse(candidate_supported("luna", "low"))
+        self.assertFalse(candidate_supported("gpt-6-luna", "unverified"))
+        self.assertTrue(candidate_supported("gpt-6-luna", "low"))

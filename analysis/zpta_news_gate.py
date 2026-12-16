@@ -1,0 +1,195 @@
+"""Offline ZPTA-07/08 shadow research. No transport, scheduler or broker access."""
+from contextlib import closing
+import hashlib
+import json
+import math
+import re
+import sqlite3
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+VERSION = "zpta-news-1"
+WINDOWS = (1, 4, 24, 72)
+TOPICS = ("direct", "quantum", "ai", "market")
+SIGNALS = ("near_low", "rejection", "streak", "momentum", "breakout")
+NY = ZoneInfo("America/New_York")
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("invalid evidence")
+
+
+def stamp(s):
+    dt = datetime.fromisoformat(s)
+    require(dt.utcoffset() is not None)
+    return dt.astimezone(timezone.utc)
+
+
+def canonical(data):
+    return json.dumps(data, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def digest(data):
+    return hashlib.sha256(canonical(data).encode()).hexdigest()
+
+
+def number(x):
+    return type(x) in (int, float) and math.isfinite(x)
+
+
+def classify(headline, issuer):
+    # Direct entity matching requires an independently verified issuer alias.
+    if issuer and re.search(r"\b" + re.escape(issuer.casefold()) + r"\b", headline):
+        return "direct"
+    if re.search(r"\bquantum (computing|computers?|processors?|algorithms?)\b", headline):
+        return "quantum"
+    if re.search(r"\b(artificial intelligence|generative ai|ai chips?|ai models?)\b", headline):
+        return "ai"
+    if re.search(r"\b(s&p 500|nasdaq composite|federal reserve)\b", headline):
+        return "market"
+    return None
+
+
+def scan(at, feeds, reliability, *, issuer=None):
+    """Use policy-pinned HTTPS hosts. Each successful feed supplies its 72h history."""
+    now = stamp(at)
+    require(reliability and set(feeds) == set(reliability))
+    if issuer is not None:
+        require(isinstance(issuer, str) and len(issuer.strip()) >= 6)
+    rows = []
+    for host, batch in feeds.items():
+        require(isinstance(batch, list))  # None indicates outage
+        weight = reliability[host]
+        require(number(weight) and 0 < weight <= 1)
+        for item in batch:
+            require(set(item) == {"headline", "url", "published", "seen"})
+            link = urlsplit(item["url"])
+            require(link.scheme == "https" and link.netloc == host and link.hostname == host)
+            require(not link.query and not link.fragment and not re.search(r"[\s<>]", item["url"]))
+            seen, published = stamp(item["seen"]), stamp(item["published"])
+            require(published <= seen <= now)
+            age = (now - published).total_seconds() / 3600
+            title = item["headline"]
+            require(0 < len(title.strip()) <= 500 and title.isprintable())
+            text = " ".join(title.casefold().split())
+            if age > 72 or re.search(r"penny stock|sponsored|paid promotion|buy now|\d+x gains", text):
+                continue
+            topic = classify(text, issuer)
+            if not topic:
+                continue
+            words = set(re.findall("[a-z0-9]+", text))
+            pos = bool(words & {"wins", "growth", "approval", "surges", "launches"})
+            neg = bool(words & {"loss", "falls", "delay", "fraud", "bankruptcy", "fails", "cuts"})
+            signed = int(pos) - int(neg)
+            rows.append(dict(item, source=host, topic=topic, relevance=topic,
+                             sentiment=signed, confidence=weight, age_h=age,
+                             cluster=digest(sorted(words))))
+    clusters = set()
+    for row in sorted(rows, key=lambda x: (stamp(x["seen"]), x["url"])):
+        row["novelty"] = int(row["cluster"] not in clusters)
+        clusters.add(row["cluster"])
+    scores = {topic: {str(w): sum(r["novelty"] * max(0, r["sentiment"]) *
+                                    r["confidence"] * 2 ** (-r["age_h"] / w)
+                                    for r in rows if r["topic"] == topic and r["age_h"] <= w)
+                       for w in WINDOWS} for topic in TOPICS}
+    return dict(version=VERSION, at=at, feeds=feeds, rows=rows, scores=scores,
+                status="observed" if rows else "neutral")
+
+
+def price(q, slot, opened, ttl):
+    require(set(q) == {"symbol", "at", "price", "signals", "ok"})
+    require(q["symbol"] == "ZPTA" and q["ok"] is True)
+    require(number(q["price"]) and q["price"] > 0)
+    require(set(q["signals"]) == set(SIGNALS))
+    require(all(type(x) is bool for x in q["signals"].values()))
+    require(opened <= stamp(q["at"]) <= slot)
+    age = (slot - stamp(q["at"])).total_seconds()
+    require(age <= ttl * 60)
+    return age
+
+
+def evaluate(db, slot_at, session, quant, news, reliability, *, issuer=None,
+             quant_minutes=30, news_minutes=15):
+    """One immutable receipt per decision instant. Calendar supplied by the caller."""
+    slot = stamp(slot_at)
+    opened, closed = map(stamp, session)
+    local = opened.astimezone(NY)
+    require(local.date() == closed.astimezone(NY).date() and opened < closed)
+    require((local.hour, local.minute, local.second, local.microsecond) == (9, 30, 0, 0))
+    require(local.weekday() < 5 and closed.astimezone(NY).time().isoformat() <= "16:00:00")
+    require(type(quant_minutes) is int and 0 < quant_minutes <= 30)
+    require(type(news_minutes) is int and 0 < news_minutes <= 15)
+    record = dict(version=VERSION, slot=slot.isoformat(), reasons=[], ready=False,
+                  paper_only=True, calls=0, tokens=0, cost=0, latency_ms=None,
+                  model=None, candidate_model=MODEL, prompt=None, output=None, outcome=None)
+    if not opened <= slot < closed or (slot - opened).total_seconds() % 900:
+        record["reasons"].append("outside_slot")
+    else:
+        try:
+            record["quant_age_s"] = price(quant, slot, opened, quant_minutes)
+            record["quant_hash"] = digest(quant)
+            record["quant_at"] = quant["at"]
+            record["baseline"] = quant["signals"]
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            record["reasons"].append("missing_invalid_or_stale_quant")
+        try:
+            age = (slot - stamp(news["at"])).total_seconds()
+            require(0 <= age <= news_minutes * 60)
+            rebuilt = scan(news["at"], news["feeds"], reliability, issuer=issuer)
+            require(digest(rebuilt) == digest(news))
+            record.update(news_age_s=age, news_at=news["at"], news_hash=digest(news),
+                          coverage=news["status"], features=news["scores"],
+                          evidence=news["rows"])
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            record["reasons"].append("missing_invalid_or_stale_news")
+        if not record["reasons"]:
+            record["ready"] = True
+            record["reasons"].append("model_and_validation_disabled")
+            record["comparisons"] = comparisons(quant["signals"], news["scores"])
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS slots(slot TEXT PRIMARY KEY, receipt TEXT NOT NULL)")
+        conn.execute("INSERT OR IGNORE INTO slots VALUES (?,?)", (record["slot"], canonical(record)))
+        return json.loads(conn.execute("SELECT receipt FROM slots WHERE slot=?",
+                                       (record["slot"],)).fetchone()[0])
+
+
+def comparisons(signals, scores):
+    results = {}
+    for w in map(str, WINDOWS):
+        values = {k: scores[k][w] for k in TOPICS}
+        values["sector"] = values["quantum"] + values["ai"]
+        values["combined"] = values["direct"] + values["sector"]
+        for topic, score in values.items():
+            results[f"{topic}/{w}h"] = dict(
+                rank=score, event_only=score > 0,
+                confirmed=[key for key in SIGNALS if signals[key] and score > 0])
+    return results
+
+# Candidate only. Account capability and activation remain unverified.
+MODEL = "gpt-6-luna"
+EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+
+
+def candidate_supported(model, effort):
+    return model == MODEL and effort in EFFORTS
+
+
+def stock_eod(db, session):
+    """Stock-only offline summary. Preserve absent slots as missing."""
+    opened, closed = map(stamp, session)
+    with closing(sqlite3.connect(db)) as conn:
+        rows = [json.loads(row[0]) for row in conn.execute(
+            "SELECT receipt FROM slots WHERE slot >= ? AND slot < ? ORDER BY slot",
+            (opened.isoformat(), closed.isoformat()))]
+    rows = [r for r in rows if "outside_slot" not in r["reasons"]]
+    return dict(version=VERSION, symbol="ZPTA", paper_only=True,
+                expected_slots=math.ceil((closed - opened).total_seconds() / 900),
+                logged_slots=len(rows), ready_slots=sum(r["ready"] for r in rows),
+                neutral_slots=sum(r.get("coverage") == "neutral" for r in rows),
+                price_signals=sum(sum(r.get("baseline", {}).values()) for r in rows),
+                combined_4h_confirmations=sum(len(r["comparisons"]["combined/4h"]["confirmed"])
+                                              for r in rows if r["ready"]),
+                links=sorted({x["url"] for r in rows for x in r.get("evidence", [])}),
+                calls=0, incremental_net_return=None, drawdown=None)
