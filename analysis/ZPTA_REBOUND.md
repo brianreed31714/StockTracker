@@ -46,3 +46,15 @@ blocks advancement. Require positive net mean after removing the largest winner,
 a positive lower 5th percentile from three-event block resampling after measured
 costs and after a two-point stress, plus independent reconciliation. These are
 proposed review thresholds only. No automatic activation or promotion.
+
+## Descriptive comparison
+
+Run `python -m analysis.zpta_sensitivity path/to/input.csv` on a complete calendar-checked series.
+The previous calendar month excludes the current month and requires data before
+its first day. Check for missing sessions independently before running. Each
+field has its own streak reset. The final unobserved outcome is excluded.
+Mean moves use percent. High-hit fractions are proportions of subsequent daily
+highs reaching a threshold relative to the open. They are excursions only,
+with no evidence of trade sequence or attainable fills. The additional grid
+is exploratory and outside the primary 112 comparisons. Never use it to
+promote a selected rule or change the prospective freeze.
