@@ -151,7 +151,7 @@ def poll_slot(db, now, session, quant, news, reliability, **policy):
     return None
 
 
-def evaluate(db, slot_at, session, quant, news, reliability, *, issuer=None,
+def _build_receipt(slot_at, session, quant, news, reliability, *, issuer=None,
              quant_minutes=30, news_minutes=15):
     """One immutable receipt per decision instant. Calendar supplied by the caller."""
     slot = stamp(slot_at)
@@ -187,6 +187,13 @@ def evaluate(db, slot_at, session, quant, news, reliability, *, issuer=None,
             record["ready"] = True
             record["reasons"].append("model_and_validation_disabled")
             record["comparisons"] = comparisons(quant["signals"], news["scores"])
+    return record
+
+
+def evaluate(db, slot_at, session, quant, news, reliability, **policy):
+    record = _build_receipt(slot_at, session, quant, news, reliability, **policy)
+    if "outside_slot" in record["reasons"]:
+        return record
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("CREATE TABLE IF NOT EXISTS slots(slot TEXT PRIMARY KEY, receipt TEXT NOT NULL)")
         conn.execute("INSERT OR IGNORE INTO slots VALUES (?,?)", (record["slot"], canonical(record)))
@@ -240,7 +247,29 @@ def stock_eod(db, session):
                 calls=0, incremental_net_return=None, drawdown=None)
 
 
-def offline_assessment(receipt, response=None, *, failure=None):
+def offline_assessment(db, inputs, trusted_digest, response=None, *, failure=None):
+    """Rebuild from independently pinned fixture inputs and verify the stored slot.
+
+    The caller must obtain trusted_digest independently of the mutable inputs and
+    database. This offline integrity check does not authenticate a live provider.
+    """
+    import hmac
+    evidence = json.loads(canonical(inputs))
+    require(type(trusted_digest) is str and re.fullmatch("[0-9a-f]{64}", trusted_digest))
+    require(hmac.compare_digest(digest(evidence), trusted_digest))
+    require(set(evidence) == {"slot_at", "session", "quant", "news", "reliability", "policy"})
+    record = _build_receipt(evidence["slot_at"], evidence["session"], evidence["quant"],
+                            evidence["news"], evidence["reliability"], **evidence["policy"])
+    require("outside_slot" not in record["reasons"])
+    uri = Path(db).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        rows = conn.execute("SELECT receipt FROM slots WHERE slot=?", (record["slot"],)).fetchall()
+    require(len(rows) == 1 and rows[0][0] == canonical(record))
+    return _validate_fixture(record, response, failure=failure)
+
+
+def _validate_fixture(receipt, response=None, *, failure=None):
     """Test an already-decoded fixture. No model, transport, retries or order path."""
     result = dict(schema="assessment-1", paper_only=True, calls=0, tokens=0, cost=0,
                   output=None, reason="inputs_unavailable", baseline=receipt.get("baseline"),

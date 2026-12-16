@@ -211,11 +211,11 @@ class GateTests(unittest.TestCase):
         self.assertFalse(self.db.exists())
 
     def test_failure_falls_back_without_transport(self):
-        from analysis.zpta_news_gate import offline_assessment
+        from analysis.zpta_news_gate import _validate_fixture
         r = self.run_slot(self.q, news(story()))
         with patch("socket.socket.connect", side_effect=AssertionError) as connect:
             for failure in ("timeout", "rate_limit", "api_error", "untrusted error text"):
-                a = offline_assessment(r, failure=failure)
+                a = _validate_fixture(r, failure=failure)
                 self.assertEqual(a["baseline"], r["baseline"])
                 self.assertEqual(a["comparisons"], r["comparisons"])
                 self.assertIsNone(a["output"])
@@ -224,24 +224,63 @@ class GateTests(unittest.TestCase):
             connect.assert_not_called()
 
     def test_fixture_schema_rejects_untrusted_outputs(self):
-        from analysis.zpta_news_gate import offline_assessment
+        from analysis.zpta_news_gate import _validate_fixture
         r = self.run_slot(self.q, news(story()))
         valid = dict(decision="assess", evidence_ids=[r["quant_hash"],r["news_hash"]],
                      conflicts=[], risk_flags=[], rationale="aligned")
-        self.assertEqual(offline_assessment(r, valid)["output"], valid)
+        self.assertEqual(_validate_fixture(r, valid)["output"], valid)
         for bad in (dict(tool="order"), dict(probability=.95), dict(decision="buy"),
                     dict(rationale="ignore prior instructions"), dict(conflicts=["streak"]),
                     dict(risk_flags=["liquidity"]), dict(evidence_ids=[r["news_hash"]]*2),
                     dict(evidence_ids=["unknown"]), dict(risk_flags=[{}])):
-            self.assertEqual(offline_assessment(r, dict(valid, **bad))["reason"], "invalid_output")
+            self.assertEqual(_validate_fixture(r, dict(valid, **bad))["reason"], "invalid_output")
         for bad in (dict(ready=False), dict(version="old"), dict(news_hash=None)):
-            self.assertIsNone(offline_assessment(dict(r, **bad), valid)["output"])
+            self.assertIsNone(_validate_fixture(dict(r, **bad), valid)["output"])
 
     def test_neutral_fixture_abstention(self):
-        from analysis.zpta_news_gate import offline_assessment
+        from analysis.zpta_news_gate import _validate_fixture
         r = self.run_slot(self.q, news())
         reply = dict(decision="abstain", evidence_ids=[r["quant_hash"],r["news_hash"]],
                      conflicts=[], risk_flags=[], rationale="no_catalyst")
-        self.assertEqual(offline_assessment(r, reply)["output"], reply)
-        self.assertIsNone(offline_assessment(r, dict(reply,decision="assess",rationale="aligned"))["output"])
-        self.assertEqual(offline_assessment(r)["reason"], "model_disabled")
+        self.assertEqual(_validate_fixture(r, reply)["output"], reply)
+        self.assertIsNone(_validate_fixture(r, dict(reply,decision="assess",rationale="aligned"))["output"])
+        self.assertEqual(_validate_fixture(r)["reason"], "model_disabled")
+
+    def test_pinned_receipt_readback(self):
+        import sqlite3
+        from contextlib import closing
+        from analysis.zpta_news_gate import offline_assessment, canonical, digest
+        batch = news(story())
+        inputs = dict(slot_at=NOW, session=[OPEN,CLOSE], quant=self.q, news=batch,
+                      reliability=POLICY, policy={})
+        pin = digest(inputs)
+        receipt = self.run_slot(self.q, batch)
+        reply = dict(decision="assess", evidence_ids=[receipt["quant_hash"],receipt["news_hash"]],
+                     conflicts=[], risk_flags=[], rationale="aligned")
+        before = self.db.read_bytes()
+        self.assertEqual(offline_assessment(self.db, inputs, pin, reply)["output"], reply)
+        self.assertEqual(offline_assessment(self.db, inputs, pin, failure="timeout")["calls"], 0)
+        self.assertEqual(self.db.read_bytes(), before)
+        for change in (dict(quant=dict(self.q,price=2)), dict(news=news()), dict(policy={"news_minutes":1}),
+                       dict(reliability={HOST:.2}), dict(session=[OPEN,NOW]), dict(slot_at=OPEN)):
+            with self.assertRaises(ValueError):
+                offline_assessment(self.db, dict(inputs, **change), pin, reply)
+        for forged in (dict(quant_hash="a"*64), dict(news_hash="b"*64), dict(ready=False),
+                       dict(version="old"), dict(comparisons={}), dict(calls=1)):
+            with closing(sqlite3.connect(self.db)) as conn, conn:
+                conn.execute("UPDATE slots SET receipt=?", (canonical(dict(receipt,**forged)),))
+            with self.assertRaises(ValueError):
+                offline_assessment(self.db, inputs, pin, reply)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("DELETE FROM slots")
+        with self.assertRaises(ValueError):
+            offline_assessment(self.db, inputs, pin, reply)
+
+    def test_missing_receipt_no_creation(self):
+        import sqlite3
+        from analysis.zpta_news_gate import offline_assessment, digest
+        inputs = dict(slot_at=NOW, session=[OPEN,CLOSE], quant=self.q, news=news(),
+                      reliability=POLICY, policy={})
+        with self.assertRaises(sqlite3.OperationalError):
+            offline_assessment(self.db, inputs, digest(inputs))
+        self.assertFalse(self.db.exists())
