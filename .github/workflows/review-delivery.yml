@@ -4,6 +4,8 @@ on:
     paths:
       - stock_close.py
       - stock_snapshot.py
+      - stock_wire_time.py
+      - test_stock_wire_time.py
       - test_stock_close.py
       - daily_model_review.py
       - review_delivery.py
@@ -15,6 +17,8 @@ on:
     paths:
       - stock_close.py
       - stock_snapshot.py
+      - stock_wire_time.py
+      - test_stock_wire_time.py
       - test_stock_close.py
       - daily_model_review.py
       - review_delivery.py
@@ -37,5 +41,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install tzdata
-      - run: python -m unittest -v test_review_delivery test_stock_close
+      - run: python -m unittest -v test_review_delivery test_stock_close test_stock_wire_time
       - run: python -m py_compile daily_model_review.py review_delivery.py
