@@ -174,3 +174,49 @@ class CloseTests(unittest.TestCase):
             reserve(data, text, tmp, data["close"]+timedelta(minutes=10))
             with self.assertRaises(FileExistsError):
                 reserve(data, text, tmp, data["close"]+timedelta(minutes=10))
+
+
+class PrecisionAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.order = dict(id="a", symbol="AAPL", asset_class="us_equity", side="buy",
+                          status="filled", filled_qty="1", filled_avg_price="10",
+                          filled_at="2026-12-15T15:00:00.123457Z")
+        self.detail = dict(self.order, filled_at="2026-12-15T15:00:00.123456937Z")
+        self.row = ("a", "2026-12-15T15:00:00.123456+00:00", "AAPL", "buy", 1, 10)
+        self.part = dict(id="e", order_id="a", symbol="AAPL", side="buy", qty="1",
+                         price="10", activity_type="FILL", transaction_time=self.order["filled_at"])
+
+    def audit(self, **changes):
+        from stock_snapshot import precision_audit
+        data = sample()
+        args = dict(listed=[self.order], details=[self.detail], ledger=[self.row],
+                    executions=[self.part], start=data["open"], close=data["close"])
+        return precision_audit(**{**args, **changes})["a"]
+
+    def test_precision_is_diagnostic(self):
+        self.assertEqual(self.audit(), "consistent_with_truncation_and_rounding_only")
+        self.assertEqual(self.audit(details=[self.order]), "unresolved")
+        self.assertEqual(self.audit(details=[self.order], ledger=[("a",self.order["filled_at"],*self.row[2:])]), "exact")
+        for suffix in ("123456100", "123456500", "123455999", "123457999"):
+            d = dict(self.detail, filled_at="2026-12-15T15:00:00."+suffix+"Z")
+            self.assertEqual(self.audit(details=[d]), "unresolved")
+
+    def test_same_microsecond_list_and_ledger(self):
+        row = ("a", self.order["filled_at"], *self.row[2:])
+        for suffix in ("123456940", "123457050"):
+            detail = dict(self.detail, filled_at="2026-12-15T15:00:00."+suffix+"Z")
+            self.assertEqual(self.audit(details=[detail], ledger=[row]),
+                             "list_ledger_agree_detail_rounds_to_both")
+
+    def test_identity_and_scope(self):
+        for bad in (dict(listed=[self.order]*2), dict(details=[self.detail]*2),
+                    dict(ledger=[self.row]*2), dict(executions=[self.part]*2),
+                    dict(executions=[]), dict(executions=[dict(self.part, order_id="b")]),
+                    dict(executions=[dict(self.part, transaction_time="2026-12-15T21:00:00.000000001Z")])):
+            with self.assertRaises(ValueError):
+                self.audit(**bad)
+        for change in (dict(id="b"), dict(side="sell"), dict(symbol="XOM"),
+                       dict(filled_qty="1.0000001"), dict(filled_avg_price="10.0000001"),
+                       dict(status="canceled"), dict(filled_at="2026-12-16T15:00:00.123456937Z")):
+            with self.assertRaises(ValueError):
+                self.audit(details=[dict(self.detail, **change)])

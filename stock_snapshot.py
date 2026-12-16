@@ -139,3 +139,76 @@ def _collect(db, config, session, observed, positions, orders, executions):
     return dict(source="StockTracker", paper=True, symbols=symbols, open=start, close=close,
                 observed=observed, activity=activity, fills=fills, positions=holdings,
                 observations=observations)
+
+
+def precision_audit(listed, details, ledger, executions, start, close):
+    """Read-only diagnostic. Never substitutes for match_aggregate or authorizes delivery.
+
+    Inputs are raw filled orders from list/detail, ledger tuples in fills column
+    order and an independently paginated FILL set. No temporal nearest matching.
+    """
+    import re
+    from datetime import timedelta
+
+    def index(rows, key):
+        result = {}
+        for row in rows:
+            oid = key(row)
+            coverage(type(oid) is str and oid.strip() and oid not in result,
+                     "missing or duplicate order identity")
+            result[oid] = row
+        return result
+
+    def fields(symbol, side, quantity, price):
+        coverage(symbol in UNIVERSE and side in ("buy", "sell"), "invalid order identity")
+        numbers = (Decimal(str(quantity)), Decimal(str(price)))
+        coverage(all(x.is_finite() and x > 0 for x in numbers), "invalid order values")
+        return (symbol, side, *numbers)
+
+    def financial(order):
+        coverage(order["status"] == "filled" and order["asset_class"] == "us_equity",
+                 "unconfirmed order")
+        return fields(order["symbol"], order["side"], order["filled_qty"], order["filled_avg_price"])
+
+    def parse(raw):
+        match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(?:Z|\+00:00)", raw)
+        coverage(match, "unexpected UTC timestamp")
+        fraction = match[2] or ""
+        stamp = instant(datetime.fromisoformat(raw.replace("Z", "+00:00")))
+        tail = int(fraction.ljust(9, "0")[6:])
+        coverage(start <= stamp <= close and not (stamp == close and tail), "outside session")
+        return stamp, tail, len(fraction)
+
+    try:
+        coverage(start < close, "invalid session")
+        orders = index(listed, lambda r: r["id"])
+        stored = index(ledger, lambda r: r[0])
+        individual = index(details, lambda r: r["id"])
+        coverage(orders.keys() == stored.keys() == individual.keys(), "order sets differ")
+        broker, result = {}, {}
+        for oid, order in orders.items():
+            detail = individual[oid]
+            _, raw, symbol, side, qty, price = stored[oid]
+            exact = financial(order)
+            coverage(exact == financial(detail) == fields(symbol, side, qty, price),
+                     "order fields differ")
+            a, a_tail, a_digits = parse(order["filled_at"])
+            b, b_tail, b_digits = parse(raw)
+            d, tail, digits = parse(detail["filled_at"])
+            broker[oid] = (a, *exact)
+            if (a, a_tail) == (b, b_tail) == (d, tail):
+                result[oid] = "exact"
+            elif (a_digits <= 6 and b_digits <= 6 and digits > 6 and tail != 500
+                  and a == b == d + timedelta(microseconds=int(tail > 500))):
+                result[oid] = "list_ledger_agree_detail_rounds_to_both"
+            elif (a_digits <= 6 and b_digits <= 6 and digits > 6 and tail > 500
+                  and d == b and a == d + timedelta(microseconds=1)):
+                result[oid] = "consistent_with_truncation_and_rounding_only"
+            else:
+                result[oid] = "unresolved"
+        check_executions(broker, executions, start, close)
+        for execution in executions:
+            parse(execution["transaction_time"])
+        return result
+    except (KeyError, TypeError, IndexError, ArithmeticError, OverflowError) as exc:
+        raise ValueError("Coverage unavailable: malformed precision evidence") from exc
