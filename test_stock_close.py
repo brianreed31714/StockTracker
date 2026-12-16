@@ -41,18 +41,53 @@ class CloseTests(unittest.TestCase):
         cfg = dict(TRADE_SYMBOLS=",".join(sorted(UNIVERSE)), PUSHOVER_STOCK_EOD_ENABLED="0",
                    REGIME_SHADOW_ENABLED="1", FIN_LEVERAGE_SHADOW_ENABLED="1", ZPTA_SHADOW_ENABLED="1")
         orders = []
+        parts = []
         def read():
-            return render(collect(db, cfg, (data["open"], data["close"]), data["observed"], [], orders))
+            return render(collect(db, cfg, (data["open"], data["close"]), data["observed"], [], orders, executions=parts))
         for f in data["fills"]:
             db.execute("INSERT INTO fills VALUES(?,?,?,?,?,?)",
                        (f["id"], f["ts"].isoformat(), f["symbol"], f["side"], f["qty"], f["price"]))
             orders.append(dict(id=f["id"], symbol=f["symbol"], side=f["side"], asset_class="us_equity",
-                               filled_at=f["ts"].isoformat(), filled_qty="1", filled_avg_price=str(f["price"])))
+                               status="filled", filled_at=f["ts"].isoformat(), filled_qty="1", filled_avg_price=str(f["price"])))
+            for part in ("0.3", "0.7"):
+                parts.append(dict(id=f["id"]+part, order_id=f["id"], symbol=f["symbol"],
+                                  side=f["side"], transaction_time=f["ts"].isoformat(),
+                                  activity_type="FILL", qty=part, price=str(f["price"])))
+        self.assertIn("2 filled orders", read())
+        self.assertIn("gross realized", read())
+        self.assertIn("Net P&L and net return unavailable", read())
+        self.assertIn("Momentum | DATA GAP", read())
+        for state in ("partially_filled", "canceled"):
+            orders[0]["status"] = state
+            with self.assertRaisesRegex(ValueError, "partial"):
+                read()
+        orders[0]["status"] = "filled"
+        saved = parts[0]
+        for updates, reason in ((dict(transaction_time=(data["open"]-timedelta(days=1)).isoformat()),"cross-session"),
+                                (dict(qty="0.29"),"quantity"), (dict(price="101"),"average"),
+                                (dict(id=parts[1]["id"]),"duplicate execution")):
+            parts[0] = dict(saved, **updates)
+            with self.assertRaisesRegex(ValueError, reason):
+                read()
+        parts[0] = saved
+        db.execute("SAVEPOINT bad_ledger")
+        db.execute("INSERT INTO fills SELECT * FROM fills LIMIT 1")
+        with self.assertRaisesRegex(ValueError, "duplicate aggregate"):
+            read()
+        db.execute("ROLLBACK TO bad_ledger")
+        db.execute("DROP TABLE decisions")
+        with self.assertRaisesRegex(ValueError, "ledger table"):
+            read()
+        db.execute("ROLLBACK TO bad_ledger")
+        db.execute("RELEASE bad_ledger")
         self.assertIn("+1.0000%", read())
         self.assertNotIn("999999", read())
         original = orders[0]["filled_at"]
         orders[0]["filled_at"] = data["close"].isoformat()
         with self.assertRaises(ValueError):
+            read()
+        orders[0]["filled_at"] = (data["fills"][0]["ts"]+timedelta(microseconds=1)).isoformat()
+        with self.assertRaisesRegex(ValueError, "aggregate timestamp mismatch"):
             read()
         orders[0]["filled_at"] = original
         for extra in (dict(orders[0], id="negative", filled_qty="-1", filled_at=None),

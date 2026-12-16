@@ -119,16 +119,20 @@ def render(snapshot):
              "Positions | " + (", ".join(f"{s} {q} (USD {u:+.2f} unrealized)"
                                          for s, (q, u) in sorted(positions.items())) or "none")]
     if cost:
-        lines.append(f"Modeled realized USD {realized:+.2f} on closed cost USD {cost:.2f}"
+        lines.append(f"Modeled gross realized USD {realized:+.2f} on closed cost USD {cost:.2f}"
                      f" | closed-lot return {100 * realized / cost:+.4f}%")
     else:
         lines.append("No recorded exits. Closed-lot P&L and return unavailable.")
+    lines.append("Fees unverified. Net P&L and net return unavailable.")
+    lines.append("Counts reflect recorded rows only. Missing rows cannot confirm inactivity.")
     lines.append("Portfolio return unavailable. Cash flows and close marks unreconciled.")
     for name, unit in zip(REGISTRY, ("decisions", "shadow decisions", "shadow signals", "shadow entries")):
         row = activity[name]
         n = row["count"]
         stamp = local(row["latest"]) + " PT" if n else "unavailable"
         lines.append(f"{name} | {n if n is not None else 'unknown'} {unit}, latest {stamp}")
+        if not n and name not in observations:
+            lines.append(f"{name} | DATA GAP, activity coverage unknown.")
         if name in observations:
             rows = observations[name]
             lines.append(f"{name} | {rows} observations" if rows else

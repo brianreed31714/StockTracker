@@ -52,3 +52,17 @@ python -m infrastructure.runtime_inventory --write-local
 
 Green GitHub Actions validate code and contracts, not the actual Windows
 runtime. Avoid restarting a healthy trader to repair an auxiliary feed.
+
+### Execution coverage for the inactive standalone candidate
+
+Supply collect with executions= containing the complete regular-session paper
+FILL activity page (limit 100). Missing or full pages fail closed. The order
+list must cover the same fills. Canceled partials and incomplete groups stop
+collection. Each order must have one ledger row with the exact broker final
+timestamp, quantity and average. Component executions have distinct timestamps.
+Their summed quantity must match exactly and their weighted average must be
+within half a unit at six decimals of the final order average. A discrepancy
+is a coverage failure, never a historical correction. The close report counts
+orders, labels gross P&L and does not infer dated fees, net return or inactivity.
+Reconcile existing sender ownership, dated locks and receipts before any
+separately approved activation. Never release an uncertain reservation.
