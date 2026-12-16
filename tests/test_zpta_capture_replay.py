@@ -41,6 +41,16 @@ class CaptureReplayTests(unittest.TestCase):
             db.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?)",(key,json.dumps(row)))
             db.commit()
 
+    def test_nanosecond_cutoffs(self):
+        t = self.times[0]
+        for suffix, valid in (("14:59:59.999999999Z", 1), ("15:00:00.000000000Z", 1),
+                              ("15:00:00.000000001Z", 0)):
+            ts = "2026-12-15T"+suffix
+            for change in (dict(trade=dict(timestamp=ts,price=.5,size=10)),
+                           dict(quote=dict(timestamp=ts,bid=.499,ask=.501))):
+                self.put(t, **change)
+                self.assertEqual(from_capture(self.path,self.calendar,self.b)[0]["valid"],valid)
+
     def test_repeatable_read_only_and_time_cutoff(self):
         for t in self.times:
             self.put(t)
