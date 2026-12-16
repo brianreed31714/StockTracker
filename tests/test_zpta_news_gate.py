@@ -106,9 +106,36 @@ class GateTests(unittest.TestCase):
         n = scan(NOW, {HOST: [story("Fixture Company wins")]}, POLICY, issuer="Fixture Company")
         self.assertEqual(n["rows"][0]["topic"], "direct")
 
+    def test_url_revisions(self):
+        old = story(seen=OPEN)
+        new = story("Quantum computing wins contract")
+        n = news(new, old, old)
+        self.assertEqual(n["scores"], news(old)["scores"])
+        self.assertEqual(n["scores"], news(old, new)["scores"])
+        self.assertEqual([r["novelty"] for r in n["rows"]], [0, 1, 0])
+        a, b = n["rows"][:2]
+        self.assertEqual(a["story_id"], b["story_id"])
+        self.assertNotEqual(a["version_id"], b["version_id"])
+        self.assertEqual(a["first_seen"], b["first_seen"])
+        self.assertNotEqual(a["version_first_seen"], b["version_first_seen"])
+        with self.assertRaises(ValueError):
+            news(old, dict(new, seen=CLOSE))
+        self.assertEqual(self.run_slot(self.q,n)["evidence"], n["rows"])
+
+    def test_conflicting_first_versions(self):
+        a, b = story(), story("Quantum computing wins contract")
+        for n in (news(a,b), news(b,a)):
+            self.assertTrue(all(r["ambiguous_first"] for r in n["rows"]))
+            self.assertEqual(n["scores"], news()["scores"])
+
+    def test_revision_cannot_refresh_filtered_story(self):
+        n = news(story("Unrelated", seen=OPEN), story())
+        self.assertEqual(n["rows"][0]["novelty"], 0)
+
     def test_cluster_and_channels(self):
-        n = news(story(), story("Quantum computing wins!"), story("AI chips delay"),
-                 story("Federal Reserve meets"))
+        n = news(story(), dict(story("Quantum computing wins!"), url="https://fixture.invalid/two"),
+                 dict(story("AI chips delay"), url="https://fixture.invalid/three"),
+                 dict(story("Federal Reserve meets"), url="https://fixture.invalid/four"))
         self.assertEqual([r["sentiment"] for r in n["rows"]], [1, 1, -1, 0])
         self.assertEqual(sum(r["novelty"] for r in n["rows"]), 3)
         self.assertAlmostEqual(n["scores"]["quantum"]["1"], .8 * 2 ** -.25)

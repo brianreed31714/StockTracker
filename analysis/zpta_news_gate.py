@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-VERSION = "zpta-news-2"
+VERSION = "zpta-news-3"
 WINDOWS = (1, 4, 24, 72)
 TOPICS = ("direct", "quantum", "ai", "market")
 SIGNALS = ("near_low", "rejection", "streak", "momentum", "breakout")
@@ -63,6 +63,7 @@ def scan(at, feeds, reliability, *, issuer=None):
     if issuer is not None:
         require(isinstance(issuer, str) and len(issuer.strip()) >= 6)
     rows = []
+    versions = {}
     for host, batch in feeds.items():
         require(isinstance(batch, list))  # None indicates outage
         weight = reliability[host]
@@ -78,6 +79,10 @@ def scan(at, feeds, reliability, *, issuer=None):
             title = item["headline"]
             require(0 < len(title.strip()) <= 500 and title.isprintable())
             text = " ".join(title.casefold().split())
+            story_id = digest([host, link.path or "/"])
+            version_id = digest([story_id, title, published.isoformat()])
+            history = versions.setdefault(story_id, {})
+            history[version_id] = min(seen, history.get(version_id, seen))
             if age > 72 or re.search(r"penny stock|sponsored|paid promotion|buy now|\d+x gains", text):
                 continue
             topic = classify(text, issuer)
@@ -89,10 +94,19 @@ def scan(at, feeds, reliability, *, issuer=None):
             signed = int(pos) - int(neg)
             rows.append(dict(item, source=host, topic=topic, relevance=topic,
                              sentiment=signed, confidence=weight, age_h=age,
-                             cluster=digest(sorted(words))))
+                             cluster=digest(sorted(words)), story_id=story_id, version_id=version_id))
     clusters = set()
-    for row in sorted(rows, key=lambda x: (stamp(x["seen"]), x["url"])):
-        row["novelty"] = int(row["cluster"] not in clusters)
+    credited = set()
+    for row in sorted(rows, key=lambda x: (stamp(x["seen"]), x["url"], x["version_id"])):
+        key = row["story_id"]
+        history = versions[key]
+        first = min(history.values())
+        row["first_seen"] = first.isoformat()
+        row["version_first_seen"] = history[row["version_id"]].isoformat()
+        row["ambiguous_first"] = sum(t == first for t in history.values()) != 1
+        row["novelty"] = int(stamp(row["seen"]) == first and not row["ambiguous_first"]
+                             and key not in credited and row["cluster"] not in clusters)
+        credited.add(key)
         clusters.add(row["cluster"])
     scores = {topic: {str(w): sum(r["novelty"] * max(0, r["sentiment"]) *
                                     r["confidence"] * 2 ** (-r["age_h"] / w)

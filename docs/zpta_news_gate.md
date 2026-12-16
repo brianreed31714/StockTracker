@@ -25,3 +25,5 @@ boundary. Late callbacks never backfill. A missed slot stays absent. Invalid
 off-session requests do not reserve a future decision. An absent receipt
 store reports unknown coverage without creating a database. No host timer or
 network transport is enabled.
+
+Version 3 groups observations by pinned host and canonical path within the supplied history. Only the earliest observed version can earn novelty, subject to cross-source word clustering. Conflicting versions tied at first observation receive no credit. Rows preserve story and version hashes and both first-seen times. Future observations invalidate the batch. Longer-term identity beyond supplied history remains unverified.
