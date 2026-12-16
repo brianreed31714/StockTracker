@@ -50,6 +50,21 @@ class CloseTests(unittest.TestCase):
                                filled_at=f["ts"].isoformat(), filled_qty="1", filled_avg_price=str(f["price"])))
         self.assertIn("+1.0000%", read())
         self.assertNotIn("999999", read())
+        original = orders[0]["filled_at"]
+        orders[0]["filled_at"] = data["close"].isoformat()
+        with self.assertRaises(ValueError):
+            read()
+        orders[0]["filled_at"] = original
+        for extra in (dict(orders[0], id="negative", filled_qty="-1", filled_at=None),
+                      dict(orders[0], id="zero", filled_qty="0"),
+                      dict(orders[0], filled_qty="0", filled_at=None)):
+            with self.subTest(extra=extra):
+                orders.append(extra)
+                with self.assertRaises(ValueError):
+                    read()
+                orders.pop()
+        orders.append(dict(orders[0], id="pending", filled_qty="0", filled_at=None))
+        self.assertIn("+1.0000%", read())
         orders[0]["asset_class"] = "crypto"
         with self.assertRaises(ValueError):
             read()
@@ -57,6 +72,13 @@ class CloseTests(unittest.TestCase):
         db.execute("INSERT INTO decisions VALUES('BTC',?)", (data["close"].isoformat(),))
         with self.assertRaises(ValueError):
             read()
+
+    def test_one_shot_rows_cannot_hide_trades(self):
+        for key in ("fills", "positions"):
+            data = sample()
+            data[key] = iter(data[key])
+            with self.assertRaises(ValueError):
+                render(data)
 
     def test_scope_and_cost(self):
         text = render(sample())

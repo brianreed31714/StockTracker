@@ -44,22 +44,32 @@ def collect(db, config, session, observed, positions, orders):
         observations[strategy] = db.execute(
             f"SELECT COUNT(*) FROM {table} WHERE julianday(ts) BETWEEN julianday(?) AND julianday(?)",
             (start.isoformat(), close.isoformat())).fetchone()[0]
-    require(len(orders) < 500)
+    require(type(orders) in (list, tuple) and len(orders) < 500)
+    require(type(positions) in (list, tuple))
     broker = {}
+    seen_orders = set()
     for order in orders:
         require(order["asset_class"] == "us_equity" and order["symbol"] in UNIVERSE)
-        if Decimal(order["filled_qty"]) > 0:
-            require(order["id"] not in broker and order["filled_at"])
-            require(start <= instant(datetime.fromisoformat(order["filled_at"])) <= close)
-            broker[order["id"]] = (order["symbol"], order["side"],
-                                   Decimal(order["filled_qty"]), Decimal(order["filled_avg_price"]))
+        oid = order["id"]
+        require(type(oid) is str and oid and oid not in seen_orders)
+        seen_orders.add(oid)
+        quantity = Decimal(order["filled_qty"])
+        require(quantity.is_finite() and quantity >= 0)
+        if quantity:
+            require(order["filled_at"])
+            stamp = instant(datetime.fromisoformat(order["filled_at"]))
+            require(start <= stamp <= close)
+            broker[oid] = (stamp, order["symbol"], order["side"],
+                           quantity, Decimal(order["filled_avg_price"]))
+        else:
+            require(order.get("filled_at") is None)
     fills = []
     for oid, ts, symbol, side, qty, price in db.execute(
             "SELECT alpaca_order_id,ts,symbol,side,qty,price FROM fills ORDER BY ts,rowid"):
         stamp = instant(datetime.fromisoformat(ts))
         require(stamp <= close)
         if stamp >= start:
-            require(broker.pop(oid, None) == (symbol, side, Decimal(str(qty)), Decimal(str(price))))
+            require(broker.pop(oid, None) == (stamp, symbol, side, Decimal(str(qty)), Decimal(str(price))))
         fills.append(dict(source="StockTracker", strategy="Momentum", symbol=symbol, id=oid,
                           ts=stamp, side=side, qty=qty, price=price))
     require(not broker)

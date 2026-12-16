@@ -64,6 +64,10 @@ def render(snapshot):
         else:
             require(row["latest"] is None)
 
+    # Validation and accounting traverse fills separately. An exhausted
+    # iterator could otherwise hide an entire round trip from the totals.
+    require(type(snapshot["fills"]) in (list, tuple))
+    require(type(snapshot["positions"]) in (list, tuple))
     seen = set()
     for fill in snapshot["fills"]:
         exact(fill, "source strategy symbol id ts side qty price")
