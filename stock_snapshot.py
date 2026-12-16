@@ -1,6 +1,7 @@
 """Read StockTracker paper rows only. The caller owns the read-only DB snapshot."""
 from datetime import datetime
 import sqlite3
+import re
 from decimal import Decimal
 
 from stock_close import REGISTRY, UNIVERSE, instant, require
@@ -9,6 +10,14 @@ from stock_close import REGISTRY, UNIVERSE, instant, require
 def coverage(ok, reason):
     if not ok:
         raise ValueError("Coverage unavailable: " + reason)
+
+
+def strict_time(raw):
+    """Check precision before conversion so no two distinct instants collapse."""
+    coverage(isinstance(raw, str) and re.fullmatch(
+        r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6}0{0,3})?(?:Z|[+-]\d\d:\d\d)", raw),
+        "unsupported timestamp precision or format")
+    return instant(datetime.fromisoformat(raw.replace("Z", "+00:00")))
 
 
 def match_aggregate(broker_row, ledger_row):
@@ -31,7 +40,7 @@ def check_executions(broker, executions, start, close):
         coverage(row["activity_type"] == "FILL" and oid in broker, "unmatched execution")
         _, symbol, side, _, _ = broker[oid]
         coverage((row["symbol"], row["side"]) == (symbol, side), "execution identity mismatch")
-        stamp = instant(datetime.fromisoformat(row["transaction_time"]))
+        stamp = strict_time(row["transaction_time"])
         coverage(start <= stamp <= close, "cross-session execution")
         qty, price = Decimal(str(row["qty"])), Decimal(str(row["price"]))
         coverage(qty.is_finite() and price.is_finite() and qty > 0 and price > 0,
@@ -84,7 +93,7 @@ def _collect(db, config, session, observed, positions, orders, executions):
         times = []
         for symbol, ts in db.execute(sql, (start.isoformat(), close.isoformat())):
             require(symbol in REGISTRY[strategy])
-            t = instant(datetime.fromisoformat(ts))
+            t = strict_time(ts)
             require(start <= t <= close)
             times.append(t)
         activity[strategy] = dict(source="StockTracker", symbols=sorted(REGISTRY[strategy]),
@@ -110,7 +119,7 @@ def _collect(db, config, session, observed, positions, orders, executions):
         if quantity:
             coverage(order.get("status") == "filled" and order.get("filled_at"),
                      "partial, canceled or unconfirmed order")
-            stamp = instant(datetime.fromisoformat(order["filled_at"]))
+            stamp = strict_time(order["filled_at"])
             coverage(start <= stamp <= close, "cross-session order")
             broker[oid] = (stamp, order["symbol"], order["side"],
                            quantity, Decimal(order["filled_avg_price"]))
@@ -123,7 +132,7 @@ def _collect(db, config, session, observed, positions, orders, executions):
             "SELECT alpaca_order_id,ts,symbol,side,qty,price FROM fills ORDER BY ts,rowid"):
         coverage(oid not in ledger_ids, "duplicate aggregate ledger order")
         ledger_ids.add(oid)
-        stamp = instant(datetime.fromisoformat(ts))
+        stamp = strict_time(ts)
         require(stamp <= close)
         if stamp >= start:
             match_aggregate(broker.pop(oid, None),
@@ -147,7 +156,6 @@ def precision_audit(listed, details, ledger, executions, start, close):
     Inputs are raw filled orders from list/detail, ledger tuples in fills column
     order and an independently paginated FILL set. No temporal nearest matching.
     """
-    import re
     from datetime import timedelta
 
     def index(rows, key):

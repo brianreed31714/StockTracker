@@ -82,6 +82,26 @@ class CloseTests(unittest.TestCase):
         db.execute("RELEASE bad_ledger")
         self.assertIn("+1.0000%", read())
         self.assertNotIn("999999", read())
+        last = orders[1]["filled_at"]
+        end = "2026-12-15T21:00:00.000000000Z"
+        orders[1]["filled_at"] = end
+        db.execute("UPDATE fills SET ts=? WHERE alpaca_order_id='2'", (end,))
+        parts[-1]["transaction_time"] = end
+        self.assertIn("2 filled orders", read())
+        for obj, key in ((parts[-1], "transaction_time"), (orders[1], "filled_at")):
+            obj[key] = "2026-12-15T21:00:00.000000001Z"
+            with self.assertRaisesRegex(ValueError, "precision"):
+                read()
+            obj[key] = end
+        db.execute("UPDATE fills SET ts=? WHERE alpaca_order_id='2'", ("2026-12-15T20:59:00.123456002Z",))
+        orders[1]["filled_at"] = "2026-12-15T20:59:00.123456001Z"
+        with self.assertRaisesRegex(ValueError, "precision"):
+            read()
+        orders[1]["filled_at"] = "2026-12-15T20:59:00.123456Z"
+        with self.assertRaisesRegex(ValueError, "precision"):
+            read()
+        db.execute("UPDATE fills SET ts=? WHERE alpaca_order_id='2'", (last,))
+        parts[-1]["transaction_time"] = orders[1]["filled_at"] = last
         original = orders[0]["filled_at"]
         orders[0]["filled_at"] = data["close"].isoformat()
         with self.assertRaises(ValueError):
