@@ -128,6 +128,46 @@ class CloseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read()
 
+    def test_exact_activity_and_observation_windows(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE decisions(symbol, ts);
+            CREATE TABLE regime_decision_shadow(symbol, ts);
+            CREATE TABLE financial_leverage_signals(candidate, ts);
+            CREATE TABLE financial_leverage_shadow(ts);
+            CREATE TABLE zpta_observations(ts);
+            CREATE TABLE zpta_shadow_trades(entry_ts);
+            CREATE TABLE fills(alpaca_order_id,ts,symbol,side,qty,price);
+            BEGIN;
+        """)
+        data = sample()
+        cfg = dict(TRADE_SYMBOLS=",".join(sorted(UNIVERSE)), PUSHOVER_STOCK_EOD_ENABLED="0",
+                   REGIME_SHADOW_ENABLED="1", FIN_LEVERAGE_SHADOW_ENABLED="1", ZPTA_SHADOW_ENABLED="1")
+        def read():
+            return collect(db, cfg, (data["open"], data["close"]), data["close"], [], [], executions=[])
+        for table in ("financial_leverage_shadow", "zpta_observations", "decisions"):
+            insert = f"INSERT INTO {table}(ts) VALUES(?)"
+            if table == "decisions":
+                insert = "INSERT INTO decisions VALUES('AAPL',?)"
+            for value in ("14:29:59.999999Z", "14:30:00.000000000Z",
+                          "16:00:00-05:00", "21:00:00.000001Z"):
+                db.execute(insert, ("2026-12-15T"+value,))
+            result = read()
+            counts = {"financial_leverage_shadow":result["observations"]["Financial leverage"],
+                      "zpta_observations":result["observations"]["ZPTA"],
+                      "decisions":result["activity"]["Momentum"]["count"]}
+            self.assertEqual(counts[table], 2)
+            for bad in (None, "invalid", "2026-12-15T14:30:00",
+                        "2026-12-15T14:29:59.999999999Z", "2026-12-15T21:00:00.000000001Z"):
+                with self.subTest(table=table, bad=bad):
+                    db.execute("SAVEPOINT invalid_ts")
+                    db.execute(insert, (bad,))
+                    with self.assertRaises(ValueError):
+                        read()
+                    db.execute("ROLLBACK TO invalid_ts")
+                    db.execute("RELEASE invalid_ts")
+
     def test_one_shot_rows_cannot_hide_trades(self):
         for key in ("fills", "positions"):
             data = sample()

@@ -88,23 +88,23 @@ def _collect(db, config, session, observed, positions, orders, executions):
         ("Financial leverage", "financial_leverage_signals", "ts", "candidate"),
         ("ZPTA", "zpta_shadow_trades", "entry_ts", "'ZPTA'"),
     ):
-        sql = (f"SELECT {column}, {stamp} FROM {table} "
-               f"WHERE julianday({stamp}) BETWEEN julianday(?) AND julianday(?)")
+        # SQLite julianday rounds near boundaries and drops malformed values as NULL.
+        # Parse the raw value first, even when it ultimately falls outside the session.
         times = []
-        for symbol, ts in db.execute(sql, (start.isoformat(), close.isoformat())):
-            require(symbol in REGISTRY[strategy])
+        for symbol, ts in db.execute(f"SELECT {column}, {stamp} FROM {table}"):
             t = strict_time(ts)
-            require(start <= t <= close)
-            times.append(t)
+            if start <= t <= close:
+                require(symbol in REGISTRY[strategy])
+                times.append(t)
         activity[strategy] = dict(source="StockTracker", symbols=sorted(REGISTRY[strategy]),
                                   count=len(times), latest=max(times, default=None))
 
     observations = {}
     for strategy, table in (("Financial leverage", "financial_leverage_shadow"),
                             ("ZPTA", "zpta_observations")):
-        observations[strategy] = db.execute(
-            f"SELECT COUNT(*) FROM {table} WHERE julianday(ts) BETWEEN julianday(?) AND julianday(?)",
-            (start.isoformat(), close.isoformat())).fetchone()[0]
+        observations[strategy] = sum(
+            start <= strict_time(ts) <= close
+            for (ts,) in db.execute(f"SELECT ts FROM {table}"))
     require(type(orders) in (list, tuple) and len(orders) < 500)
     require(type(positions) in (list, tuple))
     broker = {}
