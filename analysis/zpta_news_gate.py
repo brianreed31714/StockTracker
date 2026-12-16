@@ -5,11 +5,12 @@ import json
 import math
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-VERSION = "zpta-news-1"
+VERSION = "zpta-news-2"
 WINDOWS = (1, 4, 24, 72)
 TOPICS = ("direct", "quantum", "ai", "market")
 SIGNALS = ("near_low", "rejection", "streak", "momentum", "breakout")
@@ -110,22 +111,43 @@ def price(q, slot, opened, ttl):
     return age
 
 
-def evaluate(db, slot_at, session, quant, news, reliability, *, issuer=None,
-             quant_minutes=30, news_minutes=15):
-    """One immutable receipt per decision instant. Calendar supplied by the caller."""
-    slot = stamp(slot_at)
+def decision_slots(session):
+    """Use broker boundaries, never infer sessions from weekday alone."""
+    if session is None:
+        return ()  # broker explicitly reported a holiday
     opened, closed = map(stamp, session)
     local = opened.astimezone(NY)
     require(local.date() == closed.astimezone(NY).date() and opened < closed)
     require((local.hour, local.minute, local.second, local.microsecond) == (9, 30, 0, 0))
     require(local.weekday() < 5 and closed.astimezone(NY).time().isoformat() <= "16:00:00")
+    seconds = (closed-opened).total_seconds()
+    require(seconds % 900 == 0)
+    return tuple(opened + timedelta(minutes=15*i) for i in range(int(seconds/900)))
+
+
+def poll_slot(db, now, session, quant, news, reliability, **policy):
+    """Offline poll. Only the first minute of the current slot is eligible."""
+    current = stamp(now)
+    for slot in decision_slots(session):
+        if slot <= current < slot + timedelta(minutes=1):
+            return evaluate(db, slot.isoformat(), session, quant, news, reliability, **policy)
+    return None
+
+
+def evaluate(db, slot_at, session, quant, news, reliability, *, issuer=None,
+             quant_minutes=30, news_minutes=15):
+    """One immutable receipt per decision instant. Calendar supplied by the caller."""
+    slot = stamp(slot_at)
+    opened, closed = map(stamp, session)
+    slots = decision_slots(session)
     require(type(quant_minutes) is int and 0 < quant_minutes <= 30)
     require(type(news_minutes) is int and 0 < news_minutes <= 15)
     record = dict(version=VERSION, slot=slot.isoformat(), reasons=[], ready=False,
                   paper_only=True, calls=0, tokens=0, cost=0, latency_ms=None,
                   model=None, candidate_model=MODEL, prompt=None, output=None, outcome=None)
-    if not opened <= slot < closed or (slot - opened).total_seconds() % 900:
+    if slot not in slots:
         record["reasons"].append("outside_slot")
+        return record
     else:
         try:
             record["quant_age_s"] = price(quant, slot, opened, quant_minutes)
@@ -179,13 +201,19 @@ def candidate_supported(model, effort):
 def stock_eod(db, session):
     """Stock-only offline summary. Preserve absent slots as missing."""
     opened, closed = map(stamp, session)
-    with closing(sqlite3.connect(db)) as conn:
+    expected = len(decision_slots(session))
+    path = Path(db).resolve()
+    if not path.is_file():
+        return dict(version=VERSION, symbol="ZPTA", paper_only=True,
+                    expected_slots=expected, logged_slots=None, ready_slots=None,
+                    neutral_slots=None, calls=0, error="missing_receipt_store")
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)) as conn:
         rows = [json.loads(row[0]) for row in conn.execute(
             "SELECT receipt FROM slots WHERE slot >= ? AND slot < ? ORDER BY slot",
             (opened.isoformat(), closed.isoformat()))]
     rows = [r for r in rows if "outside_slot" not in r["reasons"]]
     return dict(version=VERSION, symbol="ZPTA", paper_only=True,
-                expected_slots=math.ceil((closed - opened).total_seconds() / 900),
+                expected_slots=expected,
                 logged_slots=len(rows), ready_slots=sum(r["ready"] for r in rows),
                 neutral_slots=sum(r.get("coverage") == "neutral" for r in rows),
                 price_signals=sum(sum(r.get("baseline", {}).values()) for r in rows),

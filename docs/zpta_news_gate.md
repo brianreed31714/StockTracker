@@ -13,3 +13,15 @@ The input-ready flag only assesses paired evidence. No model client exists. The 
 ## Prospective evaluation still required
 
 Freeze the 4h combined confirmation against identical Momentum controls as primary before collecting outcomes. Keep other windows and topic splits exploratory. Compare rank, event-only, and each of the five interaction families separately. Reserve the final chronological third with a next-session purge and apply Holm adjustment across secondary tests. Collect timestamped executable bid/ask, depth, fees and slippage before scoring 30-minute, close and next-session exits. Record skipped and unfillable signals, gap, loss rate, net expectancy and drawdown. No returns are attributed where evidence is missing. The news collection adapter, scheduler, independently verified evaluation labels and EOD integration remain outstanding.
+
+## Offline cadence
+
+poll_slot accepts a verified broker session pair, or None for a confirmed
+holiday. A calendar outage must be reported separately, never classified as a
+holiday. Use an isolated new receipt store for this version. The eligible
+window is the first 60 seconds after each quarter-hour boundary, opening
+inclusive and closing exclusive. Input ages are always measured at the
+boundary. Late callbacks never backfill. A missed slot stays absent. Invalid
+off-session requests do not reserve a future decision. An absent receipt
+store reports unknown coverage without creating a database. No host timer or
+network transport is enabled.

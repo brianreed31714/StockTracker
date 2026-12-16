@@ -115,3 +115,44 @@ class GateTests(unittest.TestCase):
         self.assertFalse(candidate_supported("luna", "low"))
         self.assertFalse(candidate_supported("gpt-6-luna", "unverified"))
         self.assertTrue(candidate_supported("gpt-6-luna", "low"))
+
+    def test_calendar_and_jitter(self):
+        from analysis.zpta_news_gate import decision_slots, poll_slot
+        full = (OPEN, "2026-12-15T16:00:00-05:00")
+        self.assertEqual(len(decision_slots(full)), 26)
+        self.assertEqual(len(decision_slots((OPEN, CLOSE))), 14)
+        self.assertEqual(decision_slots(None), ())
+        with self.assertRaises(ValueError):
+            decision_slots((OPEN, "2026-12-15T13:01:00-05:00"))
+        for at in (CLOSE, "2026-12-15T09:46:00-05:00", "2026-12-15T09:29:59-05:00"):
+            self.assertIsNone(poll_slot(self.db, at, (OPEN,CLOSE), self.q, news(), POLICY))
+        self.assertFalse(self.db.exists())
+        first = poll_slot(self.db, "2026-12-15T09:45:59-05:00", full,
+                          self.q, news(), POLICY)
+        self.assertTrue(first["ready"])
+        self.assertEqual(first, poll_slot(self.db, NOW, full, None, None, POLICY))
+        self.assertEqual(first["calls"], 0)
+
+    def test_next_session_not_poisoned(self):
+        next_day = "2026-12-16T09:30:00-05:00"
+        next_close = "2026-12-16T16:00:00-05:00"
+        self.assertFalse(self.run_slot(None,None,next_day)["ready"])
+        r = evaluate(self.db, next_day, (next_day,next_close),
+                     dict(self.q,at=next_day), news(at=next_day), POLICY)
+        self.assertTrue(r["ready"])
+        self.assertEqual(r["calls"],0)
+
+    def test_no_future_news_on_delayed_callback(self):
+        from analysis.zpta_news_gate import poll_slot, stock_eod
+        at = "2026-12-15T09:45:23-05:00"
+        r = poll_slot(self.db,at,(OPEN,CLOSE),self.q,news(at=at),POLICY)
+        self.assertFalse(r["ready"])
+        self.assertEqual(r["calls"],0)
+        self.assertEqual(stock_eod(self.db,(OPEN,CLOSE))["logged_slots"],1)
+
+    def test_missing_eod_does_not_create_database(self):
+        from analysis.zpta_news_gate import stock_eod
+        row = stock_eod(self.db,(OPEN,CLOSE))
+        self.assertIsNone(row["logged_slots"])
+        self.assertEqual(row["expected_slots"],14)
+        self.assertFalse(self.db.exists())
