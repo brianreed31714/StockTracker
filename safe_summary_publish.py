@@ -14,7 +14,8 @@ import json
 import os
 import re
 import subprocess
-from datetime import date
+from datetime import date, datetime, timezone
+from enum import Enum
 from pathlib import Path
 
 from infrastructure.invested_capital_audit import SAFE_BROKER_BLOCKER_CODES
@@ -295,10 +296,52 @@ def read_json(path):
     return obj
 
 
+class Failure(Enum):
+    POLICY = "REMOTE_POLICY"
+    AUTH = "AUTH_OR_PERMISSION"
+    NETWORK = "NETWORK"
+    TIMEOUT = "TIMEOUT"
+    GIT = "GIT_UNCLASSIFIED"
+    DIVERGED = "MAIN_DIVERGED"
+    UNCONFIRMED = "REMOTE_UNCONFIRMED"
+
+
+class PublicationFailure(RuntimeError):
+    def __init__(self, code):
+        self.code = Failure(code)
+        super().__init__(self.code.value + ("; reconcile via PR" if self.code is Failure.DIVERGED else ""))
+
+
+def classify_failure(stderr):
+    text = (stderr or "").casefold()
+    for code, markers in (
+        (Failure.POLICY, ("gh006", "gh013", "protected branch", "repository rule violations")),
+        (Failure.AUTH, ("authentication failed", "permission denied", "could not read username",
+                        "returned error: 403", "returned error: 401")),
+        (Failure.NETWORK, ("could not resolve host", "failed to connect", "connection reset")),
+    ):
+        if any(marker in text for marker in markers):
+            return code
+    return Failure.GIT
+
+
+def record_failure(runtime, day, code):
+    """Local diagnostics only. Never persist Git output or exception strings."""
+    record = {"day": date.fromisoformat(day).isoformat(), "code": Failure(code).value,
+              "utc": datetime.now(timezone.utc).isoformat()}
+    try:
+        folder = runtime / "deploy/state"
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / "summary_publish_failures.jsonl").open("a", encoding="ascii") as log:
+            log.write(json.dumps(record) + "\n")
+    except OSError:
+        print("LOCAL_PUBLICATION_DIAGNOSTIC_UNAVAILABLE")
+
+
 def git(*args):
     result = subprocess.run(["git", *args], cwd=ROOT, text=True, capture_output=True)
     if result.returncode:
-        raise RuntimeError("Git operation failed (details withheld; see local diagnostics)")
+        raise PublicationFailure(classify_failure(result.stderr))
     return result.stdout.strip()
 
 
@@ -306,13 +349,20 @@ def publish_commit(parent, allowed):
     """Retry this exact allowlisted child only while the remote remains at parent."""
     import time
 
+    failure = Failure.UNCONFIRMED
+
     def command(*args):
+        nonlocal failure
         try:
             result = subprocess.run(["git", *args], cwd=ROOT, text=True,
                                     capture_output=True, timeout=25)
         except subprocess.TimeoutExpired:
+            failure = Failure.TIMEOUT
             return None
-        return result.stdout.strip() if result.returncode == 0 else None
+        if result.returncode:
+            failure = classify_failure(result.stderr)
+            return None
+        return result.stdout.strip()
 
     head = command("rev-parse", "HEAD")
     if not head or command("rev-parse", "HEAD^") != parent:
@@ -329,10 +379,10 @@ def publish_commit(parent, allowed):
         if remote.split() == [head, "refs/heads/main"]:
             return
         if remote.split() != [parent, "refs/heads/main"]:
-            raise RuntimeError("Remote main changed. Reconcile via PR")
+            raise PublicationFailure(Failure.DIVERGED)
         if delay != 10:
             command("push", "origin", head + ":refs/heads/main")
-    raise RuntimeError("Remote publication unconfirmed. Retain local commit for reconciliation")
+    raise PublicationFailure(failure)
 
 
 def validate_git_safe(day):
@@ -344,7 +394,7 @@ def validate_git_safe(day):
     head = git("rev-parse", "HEAD")
     remote = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split()
     if len(remote) != 2 or remote != [head, "refs/heads/main"]:
-        raise RuntimeError("Summary publication requires matching origin/main; reconcile via PR")
+        raise PublicationFailure(Failure.DIVERGED)
     if git("diff", "--cached", "--name-only"):
         raise RuntimeError("Preexisting staged changes; refusing summary publication")
     allowed = {SUMMARY_REL.as_posix(), (DAILY_REL / (day + ".json")).as_posix()}
@@ -371,7 +421,11 @@ def publish(runtime_root, *, commit=True):
         if existing.get("schema") == "stocktracker_sanitized_summary_v1" and str(existing.get("review_date", "")) > date_text:
             raise RuntimeError("Refusing to replace a newer published review")
     if commit:
-        validate_git_safe(date_text)
+        try:
+            validate_git_safe(date_text)
+        except PublicationFailure as exc:
+            record_failure(runtime_root, date_text, exc.code)
+            raise
     content = json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n"
     target.parent.mkdir(parents=True, exist_ok=True)
     daily.parent.mkdir(parents=True, exist_ok=True)
@@ -387,7 +441,11 @@ def publish(runtime_root, *, commit=True):
             parent = git("rev-parse", "HEAD")
             git("commit", "-m", "Publish allowlisted StockTracker paper summary " + date_text)
             # Never run git pull, force push, rebase, or reset from the review.
-            publish_commit(parent, allowed)
+            try:
+                publish_commit(parent, allowed)
+            except PublicationFailure as exc:
+                record_failure(runtime_root, date_text, exc.code)
+                raise
     return data
 
 
