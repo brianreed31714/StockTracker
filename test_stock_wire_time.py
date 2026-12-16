@@ -103,3 +103,78 @@ class WireTimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ingest_response(self.db, "fixture", bad)
         self.assertEqual(compare(self.db, self.order), "ABSENT")
+
+
+
+class ReaderIntegrationTests(unittest.TestCase):
+    """Offline bridge from raw response through portfolio accounting."""
+    def setUp(self):
+        from stock_close import UNIVERSE
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE fills(alpaca_order_id TEXT PRIMARY KEY,ts TEXT,symbol TEXT,side TEXT,qty REAL,price REAL);
+            CREATE TABLE decisions(symbol, ts);
+            CREATE TABLE regime_decision_shadow(symbol, ts);
+            CREATE TABLE financial_leverage_signals(candidate, ts);
+            CREATE TABLE financial_leverage_shadow(ts);
+            CREATE TABLE zpta_observations(ts);
+            CREATE TABLE zpta_shadow_trades(entry_ts);
+            BEGIN;
+        """)
+        self.cfg = dict(TRADE_SYMBOLS=",".join(sorted(UNIVERSE)), PUSHOVER_STOCK_EOD_ENABLED="0",
+                        REGIME_SHADOW_ENABLED="1", FIN_LEVERAGE_SHADOW_ENABLED="1", ZPTA_SHADOW_ENABLED="1")
+        self.orders, self.parts = [], []
+
+    def fill(self, oid, side, qty, price, stamp):
+        order = dict(id=oid, symbol="NVDA", side=side, status="filled", asset_class="us_equity",
+                     filled_at=stamp, filled_qty=qty, filled_avg_price=price)
+        self.assertEqual(ingest_response(self.db, oid, json.dumps(order).encode()), "INSERTED")
+        self.orders.append(order)
+        self.parts.append(dict(id="exec-" + oid, order_id=oid, symbol="NVDA", side=side,
+                               transaction_time=stamp, activity_type="FILL", qty=qty, price=price))
+
+    def report(self, shares):
+        from datetime import datetime, timezone
+        from stock_close import render
+        from stock_snapshot import collect
+        session = (datetime(2026, 12, 16, 14, 30, tzinfo=timezone.utc),
+                   datetime(2026, 12, 16, 21, tzinfo=timezone.utc))
+        pos = [dict(symbol="NVDA", asset_class="us_equity", qty=shares, unrealized_pl="1.25")] if shares else []
+        return render(collect(self.db, self.cfg, session, session[1], pos, self.orders, executions=self.parts))
+
+    def test_partial_exit_and_inventory(self):
+        self.fill("one", "buy", "2", "100", "2026-12-16T15:00:00Z")
+        self.fill("two", "sell", "1", "102", "2026-12-16T16:00:00Z")
+        self.assertIn("gross realized USD +2.00 on closed cost USD 100.00", self.report("1"))
+        with self.assertRaises(ValueError):
+            self.report("2")
+
+    def test_projected_order_cannot_hide_wire_difference(self):
+        self.fill("one", "buy", "1", "100", "2026-12-16T15:00:00.385500462Z")
+        self.parts[0]["transaction_time"] = "2026-12-16T15:00:00.386Z"
+        with self.assertRaisesRegex(ValueError, "precision"):
+            self.report("1")
+        self.orders[0]["filled_at"] = "2026-12-16T15:00:00.385500Z"
+        with self.assertRaisesRegex(ValueError, "wire"):
+            self.report("1")
+
+    def test_missing_companion_fails_in_capture_mode(self):
+        self.fill("one", "buy", "1", "100", "2026-12-16T15:00:00Z")
+        self.db.execute("DELETE FROM fill_wire_time")
+        with self.assertRaisesRegex(ValueError, "wire"):
+            self.report("1")
+
+    def test_required_capture_never_falls_back_to_legacy(self):
+        self.fill("one", "buy", "1", "100", "2026-12-16T15:00:00Z")
+        self.cfg["REQUIRE_FILL_WIRE_TIME"] = "1"
+        self.db.execute("DROP TABLE fill_wire_time")
+        with self.assertRaisesRegex(ValueError, "wire evidence table"):
+            self.report("1")
+
+    def test_close_boundary_tail_cannot_be_lost(self):
+        self.fill("one", "buy", "1", "100", "2026-12-16T21:00:00.000000001Z")
+        self.parts[0]["transaction_time"] = self.orders[0]["filled_at"] = "2026-12-16T21:00:00Z"
+        with self.assertRaisesRegex(ValueError, "wire"):
+            self.report("1")

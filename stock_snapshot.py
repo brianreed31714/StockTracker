@@ -108,6 +108,14 @@ def _collect(db, config, session, observed, positions, orders, executions):
     require(type(orders) in (list, tuple) and len(orders) < 500)
     require(type(positions) in (list, tuple))
     broker = {}
+    # When a caller expects capture, a missing table must never downgrade
+    # verification. Existing tables also opt in even without a caller flag.
+    from stock_wire_time import compare
+    capture = config.get("REQUIRE_FILL_WIRE_TIME", "0")
+    coverage(capture in ("0", "1"), "invalid wire evidence setting")
+    has_wire = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                          "AND name='fill_wire_time'").fetchone() is not None
+    coverage(capture != "1" or has_wire, "missing wire evidence table")
     seen_orders = set()
     for order in orders:
         require(order["asset_class"] == "us_equity" and order["symbol"] in UNIVERSE)
@@ -121,6 +129,8 @@ def _collect(db, config, session, observed, positions, orders, executions):
                      "partial, canceled or unconfirmed order")
             stamp = strict_time(order["filled_at"])
             coverage(start <= stamp <= close, "cross-session order")
+            if has_wire:
+                coverage(compare(db, order) == "EXACT", "missing or conflicting wire evidence")
             broker[oid] = (stamp, order["symbol"], order["side"],
                            quantity, Decimal(order["filled_avg_price"]))
         else:
