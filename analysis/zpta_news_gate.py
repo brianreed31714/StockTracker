@@ -238,3 +238,48 @@ def stock_eod(db, session):
                                               for r in rows if r["ready"]),
                 links=sorted({x["url"] for r in rows for x in r.get("evidence", [])}),
                 calls=0, incremental_net_return=None, drawdown=None)
+
+
+def offline_assessment(receipt, response=None, *, failure=None):
+    """Test an already-decoded fixture. No model, transport, retries or order path."""
+    result = dict(schema="assessment-1", paper_only=True, calls=0, tokens=0, cost=0,
+                  output=None, reason="inputs_unavailable", baseline=receipt.get("baseline"),
+                  comparisons=receipt.get("comparisons"))
+    if (receipt.get("version") != VERSION or receipt.get("ready") is not True
+            or receipt.get("paper_only") is not True or receipt.get("calls") != 0
+            or not all(type(receipt.get(k)) is str and re.fullmatch("[a-f0-9]{64}", receipt[k])
+                       for k in ("quant_hash", "news_hash"))):
+        return result
+    result["reason"] = "model_disabled"
+    if failure is not None:
+        result["reason"] = failure if failure in ("timeout", "rate_limit", "api_error") else "api_error"
+        return result
+    if response is None:
+        return result
+    try:
+        # Constrained codes only. Headlines, links and arbitrary prose never enter the response.
+        require(type(response) is dict and set(response) ==
+                {"decision", "evidence_ids", "conflicts", "risk_flags", "rationale"})
+        decision = response["decision"]
+        require(decision in ("assess", "abstain"))
+        for field, allowed in (
+            ("evidence_ids", {receipt["quant_hash"], receipt["news_hash"]}),
+            ("conflicts", set(SIGNALS)),
+            ("risk_flags", {"liquidity", "stale_quote", "volatility", "uncertain_identity"}),
+        ):
+            values = response[field]
+            require(type(values) is list and len(values) <= len(allowed))
+            require(all(type(v) is str and v in allowed for v in values))
+            require(len(values) == len(set(values)))
+        require(set(response["evidence_ids"]) == {receipt["quant_hash"], receipt["news_hash"]})
+        require(len(response["evidence_ids"]) == 2)
+        require(response["rationale"] in ("aligned", "conflicting_signals", "insufficient_evidence",
+                                           "no_catalyst", "risk_limit"))
+        if decision == "assess":
+            require(not response["conflicts"] and not response["risk_flags"])
+            require(response["rationale"] == "aligned" and receipt["coverage"] == "observed")
+            require(bool(receipt["comparisons"]["combined/4h"]["confirmed"]))
+        result.update(output=json.loads(canonical(response)), reason="fixture_only")
+    except (ValueError, KeyError, TypeError):
+        result["reason"] = "invalid_output"
+    return result

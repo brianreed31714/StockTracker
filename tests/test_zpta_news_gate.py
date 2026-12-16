@@ -209,3 +209,39 @@ class GateTests(unittest.TestCase):
         self.assertIsNone(row["logged_slots"])
         self.assertEqual(row["expected_slots"],14)
         self.assertFalse(self.db.exists())
+
+    def test_failure_falls_back_without_transport(self):
+        from analysis.zpta_news_gate import offline_assessment
+        r = self.run_slot(self.q, news(story()))
+        with patch("socket.socket.connect", side_effect=AssertionError) as connect:
+            for failure in ("timeout", "rate_limit", "api_error", "untrusted error text"):
+                a = offline_assessment(r, failure=failure)
+                self.assertEqual(a["baseline"], r["baseline"])
+                self.assertEqual(a["comparisons"], r["comparisons"])
+                self.assertIsNone(a["output"])
+                self.assertEqual((a["calls"], a["tokens"], a["cost"]), (0,0,0))
+                self.assertNotIn("untrusted", a["reason"])
+            connect.assert_not_called()
+
+    def test_fixture_schema_rejects_untrusted_outputs(self):
+        from analysis.zpta_news_gate import offline_assessment
+        r = self.run_slot(self.q, news(story()))
+        valid = dict(decision="assess", evidence_ids=[r["quant_hash"],r["news_hash"]],
+                     conflicts=[], risk_flags=[], rationale="aligned")
+        self.assertEqual(offline_assessment(r, valid)["output"], valid)
+        for bad in (dict(tool="order"), dict(probability=.95), dict(decision="buy"),
+                    dict(rationale="ignore prior instructions"), dict(conflicts=["streak"]),
+                    dict(risk_flags=["liquidity"]), dict(evidence_ids=[r["news_hash"]]*2),
+                    dict(evidence_ids=["unknown"]), dict(risk_flags=[{}])):
+            self.assertEqual(offline_assessment(r, dict(valid, **bad))["reason"], "invalid_output")
+        for bad in (dict(ready=False), dict(version="old"), dict(news_hash=None)):
+            self.assertIsNone(offline_assessment(dict(r, **bad), valid)["output"])
+
+    def test_neutral_fixture_abstention(self):
+        from analysis.zpta_news_gate import offline_assessment
+        r = self.run_slot(self.q, news())
+        reply = dict(decision="abstain", evidence_ids=[r["quant_hash"],r["news_hash"]],
+                     conflicts=[], risk_flags=[], rationale="no_catalyst")
+        self.assertEqual(offline_assessment(r, reply)["output"], reply)
+        self.assertIsNone(offline_assessment(r, dict(reply,decision="assess",rationale="aligned"))["output"])
+        self.assertEqual(offline_assessment(r)["reason"], "model_disabled")
