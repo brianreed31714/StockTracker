@@ -25,7 +25,8 @@ def pages(rows, receipts, *, opening, close, cutoff, asof, size=500):
     """Yield bounded batches ordered by (due, alias), including invalid rows.
 
     rows: (due, alias, created, reference bar start, horizon minutes)
-    receipts: one earliest receipt per bar start, or None for unknown.
+    receipts: one earliest receipt per minute start. Supply None when
+    provider timestamp semantics cannot establish bar completion.
     cutoff is the resolver's latest bar start, distinct from receipt time.
     Terminal means no further outcome search for this session. A late receipt
     may explain a gap retrospectively but cannot qualify as on-time.
@@ -41,7 +42,7 @@ def pages(rows, receipts, *, opening, close, cutoff, asof, size=500):
            (type(r) is not int or r < t)) for t, r in receipts.items()):
         raise ValueError("invalid bar or receipt")
     # Exclude future knowledge before looking for a matching outcome.
-    starts = sorted(t for t, r in receipts.items() if r is not None and r <= asof
+    starts = sorted(t for t, r in receipts.items() if r is not None and t + MINUTE <= r <= asof
                     and opening <= t <= cutoff and t + MINUTE <= min(close, asof))
 
     def classify(due, created, bar, horizon):
@@ -53,7 +54,7 @@ def pages(rows, receipts, *, opening, close, cutoff, asof, size=500):
             return "INVALID_TIMING", True
         if bar < opening:
             return "PRIOR_REFERENCE", True
-        if receipts.get(bar) is None or receipts[bar] > created:
+        if receipts.get(bar) is None or not bar + MINUTE <= receipts[bar] <= created:
             return "REFERENCE_UNAVAILABLE_AT_CREATION", True
         deadline = min(due + MINUTE, close)
         # Original rule: due <= bar end <= due + 60s.

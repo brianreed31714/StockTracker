@@ -80,3 +80,18 @@ class Selection(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(pages([], {}, size=size, **opts))
         self.assertEqual(list(pages([], {}, **opts)), [])
+
+    def test_completed_minute_boundaries(self):
+        def check(bar=0, reference=M, outcome=2*M, now=3*M):
+            page, = pages([(2*M, 1, M, bar, 1)], {bar:reference, M:outcome},
+                          opening=0, close=4*M, cutoff=2*M, asof=now)
+            return page[0].reason, page[0].terminal
+
+        absent = ("REFERENCE_UNAVAILABLE_AT_CREATION", True)
+        self.assertEqual(check(), ("ON_TIME_UNVERIFIED", True))
+        self.assertEqual(check(reference=M-1), absent)
+        self.assertEqual(check(bar=1, reference=M), absent)
+        self.assertEqual(check(bar=M-1, reference=M-1), absent)
+        self.assertEqual(check(reference=None), absent)
+        self.assertEqual(check(outcome=2*M-1, now=2*M), ("WINDOW_OPEN", False))
+        self.assertEqual(check(outcome=2*M-1), ("MISSING_AT_DEADLINE", True))
