@@ -534,6 +534,7 @@ def fetch_vix(*, premarket=False):
                         and all(type(c) in (int, float) and math.isfinite(c) and c > 0
                                 for c in closes[-16:])):
                     timing["samples"] = [t for t, c in zip(stamps, prices) if c is not None][-16:]
+                    timing["prices"] = closes[-16:]
             return {**timing,"level":p,"change_5m":pct_change(p,float(closes[-6])),"change_15m":pct_change(p,float(closes[-16])),"source":"^VIX"}
     except Exception as e:
         log.warning("^VIX fetch failed (%s); using %s proxy",e,VIX_FALLBACK_SYMBOL)
@@ -935,7 +936,27 @@ def _session_date(next_open):
     return _aware_utc(next_open).astimezone(MARKET_TZ).date().isoformat()
 
 
-def _prior_close(symbol, before_dt):
+def previous_market_session(day):
+    """Cache only a confirmed session pair for this process and date."""
+    cached = getattr(previous_market_session, "confirmed", None)
+    if cached and cached[0] == day:
+        return cached[1]
+    try:
+        start = day - timedelta(days=14)
+        sessions = trading.get_calendar(filters=GetCalendarRequest(start=start, end=day))
+        dates = [s.date for s in sessions]
+        if (len(dates) >= 2 and dates[-1] == day and dates[0] >= start
+                and all(a < b for a, b in zip(dates, dates[1:]))):
+            previous_market_session.confirmed = (day, dates[-2])
+            return dates[-2]
+    except Exception:
+        return None
+    return None
+
+
+def _prior_close(symbol, before_dt, previous):
+    if previous is None:
+        return None, "INCOMPLETE"
     try:
         end = _aware_utc(before_dt)
         start = end - timedelta(days=14)
@@ -944,7 +965,7 @@ def _prior_close(symbol, before_dt):
             timeframe=TimeFrame.Day,
             start=start,
             end=end,
-            limit=10,
+            limit=15,
             feed=ALPACA_DATA_FEED,
         )
         bars = data_client.get_stock_bars(req)
@@ -954,13 +975,7 @@ def _prior_close(symbol, before_dt):
         last = rows[-1]
         if last.timestamp.utcoffset() is None:
             return None, "ERROR"
-        age = (end.astimezone(MARKET_TZ).date() - last.timestamp.astimezone(MARKET_TZ).date()).days
-        # Do not silently use a multi-session-old close. A weekday holiday
-        # needs calendar confirmation, so conservatively withhold context.
-        previous = end.astimezone(MARKET_TZ).date() - timedelta(days=1)
-        while previous.weekday() >= 5:
-            previous -= timedelta(days=1)
-        if not 1 <= age <= 4 or last.timestamp.astimezone(MARKET_TZ).date() != previous:
+        if last.timestamp.astimezone(MARKET_TZ).date() != previous:
             return None, "STALE"
         value = float(last.close)
         return (value, "AVAILABLE") if math.isfinite(value) and value > 0 else (None, "ERROR")
@@ -968,13 +983,13 @@ def _prior_close(symbol, before_dt):
         return None, "ERROR"
 
 
-def premarket_symbol_snapshot(symbol, next_open):
+def premarket_symbol_snapshot(symbol, next_open, previous):
     next_open_utc = _aware_utc(next_open)
     open_et = next_open_utc.astimezone(MARKET_TZ)
     session_start_et = open_et.replace(hour=4, minute=0, second=0, microsecond=0)
     start = session_start_et.astimezone(timezone.utc)
     end = min(utc_now(), next_open_utc)
-    prior, prior_state = _prior_close(symbol, start)
+    prior, prior_state = _prior_close(symbol, start, previous)
     state, closes, vols, times = "INCOMPLETE", [], [], []
     cutoff = end.replace(second=0, microsecond=0)
     try:
@@ -1022,6 +1037,9 @@ def premarket_symbol_snapshot(symbol, next_open):
         "premarket_volume": sum(vols) if vols else None,
         "bar_count": len(times),
         "prior_state": prior_state,
+        "prior_date": previous.isoformat() if prior is not None else None,
+        "first_minute": times[0].isoformat() if times else None,
+        "first_close": first,
         "minute_state": state,
         "last_minute": times[-1].isoformat() if times else None,
     }
@@ -1077,6 +1095,12 @@ def current_assessment(ctx, now):
             and generated <= now <= opening + timedelta(minutes=PREMARKET_CONTEXT_ACTIVE_MINUTES))
 
 
+def unique_coverage(items):
+    if len(dict(items)) != len(items):
+        raise ValueError("duplicate coverage field")
+    return dict(items)
+
+
 def assessed_context(row, symbols):
     """Same checks on generation and on the persisted assessment plus child rows."""
     ctx = dict(session_date=row.get("session_date"), bias=row.get("bias"),
@@ -1086,10 +1110,10 @@ def assessed_context(row, symbols):
                social_status=row.get("social_status"))
     try:
         reasons = json.loads(row["reasons_json"])
-        markers = [r for r in reasons if r.startswith("COVERAGE_V1=")]
-        if len(markers) != 1:
+        markers = [r for r in reasons if r.startswith("COVERAGE_")]
+        if len(markers) != 1 or not markers[0].startswith("COVERAGE_V2="):
             return ctx
-        evidence = json.loads(markers[0].split("=", 1)[1])
+        evidence = json.loads(markers[0].split("=", 1)[1], object_pairs_hook=unique_coverage)
         if not current_assessment(ctx, market_now()):
             return dict(ctx, status="STALE")
         stamp = datetime.fromisoformat(ctx["generated_at"])
@@ -1102,12 +1126,21 @@ def assessed_context(row, symbols):
             return dict(ctx, status="STALE")
         if any(state != "AVAILABLE" for state in states):
             return ctx
+        local = stamp.astimezone(MARKET_TZ)
+        start = local.replace(hour=4, minute=0, second=0, microsecond=0)
+        previous = previous_market_session(local.date())
+        if previous is None:
+            return ctx
         for sym in required:
             snap = symbols.get(sym)
             if (not snap or type(snap["bar_count"]) is not int
                     or snap["bar_count"] <= 0 or snap["gap_pct"] is None):
                 return ctx
-            minute = datetime.fromisoformat(evidence["symbols"][sym]["last_minute"])
+            proof = evidence["symbols"][sym]
+            minute = datetime.fromisoformat(proof["last_minute"])
+            if (proof["prior_date"] != previous.isoformat() or minute < start
+                    or minute.second or minute.microsecond or minute.timestamp() % 60):
+                return dict(ctx, status="ERROR")
             if not timedelta(minutes=1) <= stamp - minute < timedelta(minutes=6):
                 return dict(ctx, status="STALE")
             latest, prior = snap["latest_price"], snap["prior_close"]
@@ -1122,10 +1155,25 @@ def assessed_context(row, symbols):
                 or row["vix_15m"] is None or not math.isfinite(row["vix_15m"])
                 or not samples or len(samples) != 16):
             return ctx
-        if (evidence["vix_source"] != "^VIX"
-                or any(type(t) is not int for t in samples)):
+        proof = evidence["symbols"]["SPY"]
+        first = datetime.fromisoformat(proof["first_minute"])
+        last = datetime.fromisoformat(proof["last_minute"])
+        price = proof["first_close"]
+        prices = evidence["vix_prices"]
+        if (not start <= first < last or first.timestamp() % 60
+                or spy["bar_count"] > 1 + (last-first).total_seconds() // 60
+                or type(price) not in (float, int) or not math.isfinite(price) or price <= 0
+                or pct_change(spy["latest_price"], price) != spy["premarket_change_pct"]
+                or evidence["vix_source"] != "^VIX"
+                or not isinstance(samples, list) or not isinstance(prices, list) or len(prices) != 16
+                or any(type(t) is not int or t % 60 or t < start.timestamp() for t in samples)
+                or any(type(p) not in (float, int) or not math.isfinite(p) or p <= 0 for p in prices)
+                or prices[-1] != row["vix_level"]
+                or pct_change(prices[-1], prices[0]) != row["vix_15m"]):
             return dict(ctx, status="ERROR")
-        if (any(b - a != 60 for a, b in zip(samples, samples[1:]))
+        gap_start = local.replace(hour=9, minute=25, second=0, microsecond=0)
+        if (samples[-1] >= gap_start.timestamp()
+                or any(b - a != 60 for a, b in zip(samples, samples[1:]))
                 or not 60 <= stamp.timestamp() - samples[-1] < 360):
             return dict(ctx, status="STALE")
         bias, score, _ = premarket_bias_from(symbols, {"change_15m": row["vix_15m"]})
@@ -1196,21 +1244,24 @@ def run_premarket_assessment(clock, scheduled_offset):
     _PREMARKET_CONTEXT = {"status": "ERROR", "bias_score": None}
     next_open = _aware_utc(clock.next_open)
     session_date = _session_date(next_open)
+    previous = previous_market_session(next_open.astimezone(MARKET_TZ).date())
     symbols = {}
     for sym in ("SPY","QQQ","XLF","FAS","FAZ"):
-        symbols[sym] = premarket_symbol_snapshot(sym, next_open)
+        symbols[sym] = premarket_symbol_snapshot(sym, next_open, previous)
 
     vix = fetch_vix(premarket=True)
     geo = geo_snapshot()
     regime = market_regime_shadow(vix)
     bias, bias_score, reasons = premarket_bias_from(symbols, vix)
     evidence = {
-        "symbols": {sym: {k: snap[k] for k in ("prior_state", "minute_state", "last_minute")}
+        "symbols": {sym: {k: snap[k] for k in ("prior_state", "prior_date", "minute_state",
+                                              "first_minute", "first_close", "last_minute")}
                     for sym, snap in symbols.items()},
         "vix_source": vix.get("source"),
+        "vix_prices": vix.get("prices"),
         "vix": vix.get("samples") if vix.get("source") == "^VIX" else None,
     }
-    reasons.append("COVERAGE_V1=" + json.dumps(evidence, sort_keys=True))
+    reasons.append("COVERAGE_V2=" + json.dumps(evidence, sort_keys=True))
     intel_id = f"{session_date}:{int(scheduled_offset)}"
 
     row = {
