@@ -22,6 +22,45 @@ def sample(hour=16):
 
 
 class CloseTests(unittest.TestCase):
+    def test_interleaved_orders_and_ties(self):
+        from decimal import Decimal as D
+        from stock_snapshot import check_executions, check_chronology
+        data = sample()
+        t = data["open"]
+        def validate(sell_second, final=3, symbol="AAPL", units=2):
+            broker = {"b": (t+timedelta(seconds=final), "AAPL", "buy", D(units), D(120)),
+                      "s": (t+timedelta(seconds=sell_second), symbol, "sell", D(1), D(150))}
+            rows = [dict(id=str(i), order_id=k, activity_type="FILL",
+                         transaction_time=(t+timedelta(seconds=sec)).isoformat(),
+                         symbol=broker[k][1], side=broker[k][2], qty="1", price=str(price))
+                    for i, (k, sec, price) in enumerate(
+                        [("b", 3, 130), ("s", sell_second, 150), ("b", 1, 110)])]
+            spans = check_executions(broker, rows, t, data["close"])
+            check_chronology(broker, spans)
+        # Opening 1 @ 100: a sale between the buys would use 105, not 100.
+        for second in (1, 2, 3):
+            with self.assertRaisesRegex(ValueError, "chronology"):
+                validate(second)
+        validate(4)
+        validate(2, symbol="AMZN")
+        with self.assertRaisesRegex(ValueError, "chronology"):
+            validate(4, final=5)
+        with self.assertRaisesRegex(ValueError, "chronology"):
+            validate(4, final=4)
+        with self.assertRaisesRegex(ValueError, "quantity"):
+            validate(4, units=3)
+
+    def test_tied_aggregates_and_uncertain_carry(self):
+        data = sample()
+        buy, sell = data["fills"]
+        buy["ts"] = sell["ts"]
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            render(data)
+        buy.update(ts=data["open"]-timedelta(days=1), qty=2)
+        data["fills"].append(dict(sell, id="prior", ts=data["open"]-timedelta(hours=1)))
+        with self.assertRaisesRegex(ValueError, "opening basis"):
+            render(data)
+
     def test_partition_at_collection(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
@@ -57,6 +96,25 @@ class CloseTests(unittest.TestCase):
         self.assertIn("gross realized", read())
         self.assertIn("Net P&L and net return unavailable", read())
         self.assertIn("Momentum | DATA GAP", read())
+        # Exact review counterexample. Both order averages and ending
+        # inventory reconcile, but the intervening sale splits the buy.
+        db.execute("SAVEPOINT interleave")
+        opening = (data["open"]-timedelta(days=1)).isoformat()
+        db.execute("INSERT INTO fills VALUES('carry',?,'AAPL','buy',1,100)", (opening,))
+        end = data["close"].isoformat()
+        db.execute("UPDATE fills SET ts=?,qty=2,price=120 WHERE side='buy' AND alpaca_order_id='1'", (end,))
+        db.execute("UPDATE fills SET price=150 WHERE side='sell'")
+        mixed = [dict(orders[0], filled_qty="2", filled_avg_price="120", filled_at=end),
+                 dict(orders[1], filled_avg_price="150")]
+        acts = [dict(parts[0], qty="1", price="110"),
+                dict(parts[1], qty="1", price="130", transaction_time=end),
+                dict(parts[2], qty="1", price="150")]
+        pos = dict(asset_class="us_equity", symbol="AAPL", qty="2", unrealized_pl="0")
+        with self.assertRaisesRegex(ValueError, "chronology"):
+            render(collect(db, cfg, (data["open"], data["close"]), data["observed"],
+                           [pos], mixed, executions=acts))
+        db.execute("ROLLBACK TO interleave")
+        db.execute("RELEASE interleave")
         for state in ("partially_filled", "canceled"):
             orders[0]["status"] = state
             with self.assertRaisesRegex(ValueError, "partial"):

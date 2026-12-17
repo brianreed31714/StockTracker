@@ -69,6 +69,7 @@ def render(snapshot):
     require(type(snapshot["fills"]) in (list, tuple))
     require(type(snapshot["positions"]) in (list, tuple))
     seen = set()
+    times = set()
     for fill in snapshot["fills"]:
         exact(fill, "source strategy symbol id ts side qty price")
         require(fill["source"] == "StockTracker" and fill["strategy"] == "Momentum")
@@ -76,6 +77,10 @@ def render(snapshot):
         require(type(fill["id"]) is str and fill["id"] and fill["id"] not in seen)
         seen.add(fill["id"])
         require(instant(fill["ts"]) <= close)
+        key = fill["symbol"], instant(fill["ts"])
+        if key in times:
+            raise ValueError("Ambiguous same-symbol aggregate time")
+        times.add(key)
         require(number(fill["qty"]) > 0 and number(fill["price"]) > 0)
     positions = {}
     for pos in snapshot["positions"]:
@@ -89,11 +94,20 @@ def render(snapshot):
     trades = []
     realized = cost = ZERO
     exits = 0
+    historical_sales = set()
     for fill in sorted(snapshot["fills"], key=lambda f: instant(f["ts"])):
         symbol, side = fill["symbol"], fill["side"]
         qty, price = number(fill["qty"]), number(fill["price"])
         held, basis = inventory[symbol]
         today = instant(fill["ts"]) >= start
+        # Historical order summaries alone cannot establish the cost of
+        # remaining inventory after sales. A flat opening resets that risk.
+        if today and symbol in historical_sales:
+            if held:
+                raise ValueError("Unverified opening basis after historical sales")
+            historical_sales.remove(symbol)
+        if not today and side == "sell":
+            historical_sales.add(symbol)
         if side == "buy":
             inventory[symbol] = held + qty, basis + qty * price
         else:

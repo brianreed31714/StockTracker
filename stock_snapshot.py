@@ -31,6 +31,7 @@ def check_executions(broker, executions, start, close):
     coverage(type(executions) in (list, tuple) and len(executions) < 100,
              "missing or possibly truncated execution page")
     totals = {}
+    spans = {}
     seen = set()
     for row in executions:
         key = row["id"]
@@ -45,6 +46,8 @@ def check_executions(broker, executions, start, close):
         qty, price = Decimal(str(row["qty"])), Decimal(str(row["price"]))
         coverage(qty.is_finite() and price.is_finite() and qty > 0 and price > 0,
                  "invalid execution quantity or price")
+        first, last = spans.get(oid, (stamp, stamp))
+        spans[oid] = min(first, stamp), max(last, stamp)
         units, cash = totals.get(oid, (Decimal(0), Decimal(0)))
         totals[oid] = units + qty, cash + qty*price
     coverage(totals.keys() == broker.keys(), "missing execution group")
@@ -55,6 +58,22 @@ def check_executions(broker, executions, start, close):
         # still match that aggregate exactly, including its final order time.
         coverage(avg.is_finite() and abs(cash/units-avg) <= Decimal("0.0000005"),
                  "execution average mismatch")
+    return spans
+
+
+def check_chronology(broker, spans):
+    """An aggregate is safe only if no other order can interrupt its fills."""
+    prior = {}
+    for oid in sorted(broker, key=lambda k: broker[k][0]):
+        final, symbol, *_ = broker[oid]
+        first, last = spans[oid]
+        # Activity and order clocks can differ. Require strictly disjoint
+        # execution intervals in exactly the renderer's per-symbol order.
+        if symbol in prior:
+            prev_final, prev_last = prior[symbol]
+            coverage(prev_final < final and prev_last < first,
+                     "ambiguous or interleaved execution chronology")
+        prior[symbol] = final, last
 
 
 def collect(db, config, session, observed, positions, orders, *, executions=None):
@@ -135,7 +154,8 @@ def _collect(db, config, session, observed, positions, orders, executions):
                            quantity, Decimal(order["filled_avg_price"]))
         else:
             require(order.get("filled_at") is None)
-    check_executions(broker, executions, start, close)
+    spans = check_executions(broker, executions, start, close)
+    evidence = broker.copy()
     fills = []
     ledger_ids = set()
     for oid, ts, symbol, side, qty, price in db.execute(
@@ -150,6 +170,7 @@ def _collect(db, config, session, observed, positions, orders, executions):
         fills.append(dict(source="StockTracker", strategy="Momentum", symbol=symbol, id=oid,
                           ts=stamp, side=side, qty=qty, price=price))
     coverage(not broker, "broker order missing from ledger")
+    check_chronology(evidence, spans)
     holdings = []
     for position in positions:
         require(position["asset_class"] == "us_equity" and position["symbol"] in UNIVERSE)
