@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -5,7 +6,7 @@ from datetime import datetime, date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from analysis.zpta_rebound import load, signals, score, selected, intervals, freeze, report, ZoneInfo
+from analysis.zpta_rebound import load, signals, score, selected, intervals, freeze, read_freeze, report, ZoneInfo
 
 
 def fixture():
@@ -72,3 +73,26 @@ class Rebound(unittest.TestCase):
             entry = json.loads(next(directory.iterdir()).read_text())
             self.assertIsNone(entry["outcome"])
             self.assertTrue(entry["research_only"])
+
+    def test_fail_closed_on_partial_freeze(self):
+        raw = fixture()
+        bars = load(raw)
+        end = datetime.fromisoformat(bars[-1]["date"]).replace(
+            hour=17, tzinfo=ZoneInfo("America/New_York"))
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                read_freeze(raw, directory)
+            digest = hashlib.sha256(raw).hexdigest()
+            freeze(bars, digest, directory, end)
+            path, = directory.iterdir()
+            original = path.read_text()
+            self.assertEqual(read_freeze(raw, directory), json.loads(original))
+            for broken in ("", original[:-1], "{}", original.replace(digest, "0"*64),
+                           original.replace('"research_only": true', '"research_only": 1')):
+                path.write_text(broken)
+                with self.assertRaises(ValueError):
+                    read_freeze(raw, directory)
+                with self.assertRaises(FileExistsError):
+                    freeze(bars, digest, directory, end)
+                self.assertEqual(path.read_text(), broken)

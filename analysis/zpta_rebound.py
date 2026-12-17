@@ -182,17 +182,41 @@ def report(bars):
                 promotion_allowed=False, source_verified=False, fills_verified=False)
 
 
-def freeze(bars, digest, directory, now):
+def _record(bars, digest, now):
     local = now.astimezone(ZoneInfo("America/New_York"))
     day = bars[-1]["date"]
     if (now.utcoffset() is None or day != local.date().isoformat() or local.time() < time(17)):
         raise ValueError("Need same-day completed input after 17:00 Eastern")
     hits = [name for name,(w,b,_) in PRIMARY.items()
             if selected(list(signals(bars,w,b))[-1], name)]
-    record = dict(date=day, logged_at=local.isoformat(), input_sha256=digest, variants=hits,
+    return dict(date=day, logged_at=local.isoformat(), input_sha256=digest, variants=hits,
                   research_only=True, outcome=None, promotion_allowed=False, version="ZPTA-06-v1")
+
+
+def freeze(bars, digest, directory, now):
+    record = _record(bars, digest, now)
+    day = record["date"]
     with (directory / f"zpta-06-{day}.json").open("x", encoding="utf-8") as f:
         json.dump(record, f, indent=2)
+
+
+def read_freeze(raw, directory):
+    """Validate only complete writer output against the original daily input.
+
+    Missing files raise FileNotFoundError. Partial or inconsistent files raise
+    ValueError. Never repair or replace the original, or infer a negative flag.
+    """
+    bars = load(raw)
+    day = bars[-1]["date"]
+    text = (directory / f"zpta-06-{day}.json").read_text(encoding="utf-8")
+    data = json.loads(text)
+    if not isinstance(data, dict) or not isinstance(data.get("logged_at"), str):
+        raise ValueError("missing snapshot timestamp")
+    logged = datetime.fromisoformat(data["logged_at"])
+    expected = _record(bars, hashlib.sha256(raw).hexdigest(), logged)
+    if text != json.dumps(expected, indent=2):
+        raise ValueError("incomplete or inconsistent snapshot")
+    return expected
 
 
 if __name__ == "__main__":
