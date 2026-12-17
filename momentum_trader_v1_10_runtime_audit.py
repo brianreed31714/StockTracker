@@ -517,14 +517,24 @@ def snapshot(symbol):
         "rsi14":rsi(closes,14), "volume_ratio": vols[-1]/avg_vol if avg_vol else 1.0,
     }
 
-def fetch_vix():
+def fetch_vix(*, premarket=False):
     """Actual ^VIX from Yahoo chart endpoint; fallback to VIXY ETF if unavailable."""
     try:
         u="https://query1.finance.yahoo.com/v8/finance/chart/%5EVIX?interval=1m&range=1d"
         j=requests.get(u,headers={"User-Agent":"Mozilla/5.0"},timeout=8).json()
         r=j["chart"]["result"][0]; closes=[x for x in r["indicators"]["quote"][0]["close"] if x is not None]
         if len(closes)>=16:
-            p=float(closes[-1]); return {"level":p,"change_5m":pct_change(p,float(closes[-6])),"change_15m":pct_change(p,float(closes[-16])),"source":"^VIX"}
+            p=float(closes[-1])
+            timing = {}
+            if premarket:
+                # Preserve the original risk inputs even if timing is unknown.
+                stamps = r.get("timestamp")
+                prices = r["indicators"]["quote"][0]["close"]
+                if (isinstance(stamps, list) and len(stamps) == len(prices)
+                        and all(type(c) in (int, float) and math.isfinite(c) and c > 0
+                                for c in closes[-16:])):
+                    timing["samples"] = [t for t, c in zip(stamps, prices) if c is not None][-16:]
+            return {**timing,"level":p,"change_5m":pct_change(p,float(closes[-6])),"change_15m":pct_change(p,float(closes[-16])),"source":"^VIX"}
     except Exception as e:
         log.warning("^VIX fetch failed (%s); using %s proxy",e,VIX_FALLBACK_SYMBOL)
     try:
@@ -939,9 +949,23 @@ def _prior_close(symbol, before_dt):
         )
         bars = data_client.get_stock_bars(req)
         rows = list(bars[symbol]) if symbol in bars.data else []
-        return float(rows[-1].close) if rows else None
+        if not rows:
+            return None, "INCOMPLETE"
+        last = rows[-1]
+        if last.timestamp.utcoffset() is None:
+            return None, "ERROR"
+        age = (end.astimezone(MARKET_TZ).date() - last.timestamp.astimezone(MARKET_TZ).date()).days
+        # Do not silently use a multi-session-old close. A weekday holiday
+        # needs calendar confirmation, so conservatively withhold context.
+        previous = end.astimezone(MARKET_TZ).date() - timedelta(days=1)
+        while previous.weekday() >= 5:
+            previous -= timedelta(days=1)
+        if not 1 <= age <= 4 or last.timestamp.astimezone(MARKET_TZ).date() != previous:
+            return None, "STALE"
+        value = float(last.close)
+        return (value, "AVAILABLE") if math.isfinite(value) and value > 0 else (None, "ERROR")
     except Exception:
-        return None
+        return None, "ERROR"
 
 
 def premarket_symbol_snapshot(symbol, next_open):
@@ -950,23 +974,41 @@ def premarket_symbol_snapshot(symbol, next_open):
     session_start_et = open_et.replace(hour=4, minute=0, second=0, microsecond=0)
     start = session_start_et.astimezone(timezone.utc)
     end = min(utc_now(), next_open_utc)
-    prior = _prior_close(symbol, start)
+    prior, prior_state = _prior_close(symbol, start)
+    state, closes, vols, times = "INCOMPLETE", [], [], []
+    cutoff = end.replace(second=0, microsecond=0)
     try:
         req = StockBarsRequest(
             symbol_or_symbols=symbol,
             timeframe=TimeFrame.Minute,
             start=start,
-            end=end,
+            end=cutoff - timedelta(microseconds=1),
             limit=2000,
             feed=ALPACA_DATA_FEED,
         )
         bars = data_client.get_stock_bars(req)
         rows = list(bars[symbol]) if symbol in bars.data else []
+        for bar in rows:
+            t = bar.timestamp
+            if (t.utcoffset() is None or not start <= t < cutoff or t.second or t.microsecond
+                    or (times and t <= times[-1])):
+                raise ValueError("invalid minute")
+            price, volume = float(bar.close), float(bar.volume)
+            if not math.isfinite(price) or price <= 0 or not math.isfinite(volume) or volume < 0:
+                raise ValueError("invalid bar")
+            times.append(t)
+            closes.append(price)
+            vols.append(volume)
+        if times:
+            state = "AVAILABLE" if cutoff - times[-1] <= timedelta(minutes=5) else "STALE"
     except Exception:
-        rows = []
+        state, closes, vols, times = "ERROR", [], [], []
 
-    closes = [float(x.close) for x in rows]
-    vols = [float(x.volume or 0) for x in rows]
+    def move(minutes):
+        if len(times) > minutes and times[-1] - times[-1-minutes] == timedelta(minutes=minutes):
+            return pct_change(closes[-1], closes[-1-minutes])
+        return None
+
     latest = closes[-1] if closes else None
     first = closes[0] if closes else None
     return {
@@ -974,11 +1016,14 @@ def premarket_symbol_snapshot(symbol, next_open):
         "latest_price": latest,
         "prior_close": prior,
         "gap_pct": pct_change(latest, prior) if latest is not None and prior else None,
-        "premarket_change_pct": pct_change(latest, first) if latest is not None and first else None,
-        "momentum_5m": pct_change(latest, closes[-6]) if len(closes) >= 6 else 0.0,
-        "momentum_15m": pct_change(latest, closes[-16]) if len(closes) >= 16 else 0.0,
-        "premarket_volume": sum(vols),
-        "bar_count": len(rows),
+        "premarket_change_pct": pct_change(latest, first) if len(times) >= 2 else None,
+        "momentum_5m": move(5),
+        "momentum_15m": move(15),
+        "premarket_volume": sum(vols) if vols else None,
+        "bar_count": len(times),
+        "prior_state": prior_state,
+        "minute_state": state,
+        "last_minute": times[-1].isoformat() if times else None,
     }
 
 
@@ -1022,39 +1067,102 @@ def premarket_bias_from(symbols, vix):
     return bias, score, reasons
 
 
+def current_assessment(ctx, now):
+    generated = datetime.fromisoformat(ctx["generated_at"])
+    opening = now.replace(hour=9, minute=30, second=0, microsecond=0)
+    due = [m for m in PREMARKET_REFRESH_OFFSETS if opening - timedelta(minutes=m) <= now]
+    return (bool(due) and ctx["session_date"] == now.date().isoformat()
+            and ctx["offset"] == min(due)
+            and opening - timedelta(minutes=min(due)) <= generated < opening
+            and generated <= now <= opening + timedelta(minutes=PREMARKET_CONTEXT_ACTIVE_MINUTES))
+
+
+def assessed_context(row, symbols):
+    """Same checks on generation and on the persisted assessment plus child rows."""
+    ctx = dict(session_date=row.get("session_date"), bias=row.get("bias"),
+               bias_score=row.get("bias_score"), generated_at=row.get("ts"),
+               offset=row.get("scheduled_offset_minutes"), status="INCOMPLETE",
+               regime_state=row.get("regime_state"), geo_status=row.get("geo_status"),
+               social_status=row.get("social_status"))
+    try:
+        reasons = json.loads(row["reasons_json"])
+        markers = [r for r in reasons if r.startswith("COVERAGE_V1=")]
+        if len(markers) != 1:
+            return ctx
+        evidence = json.loads(markers[0].split("=", 1)[1])
+        if not current_assessment(ctx, market_now()):
+            return dict(ctx, status="STALE")
+        stamp = datetime.fromisoformat(ctx["generated_at"])
+        required = ("SPY", "QQQ", "XLF")
+        states = [evidence["symbols"][sym][key] for sym in required
+                  for key in ("minute_state", "prior_state")]
+        if "ERROR" in states or evidence["vix_source"] == "unavailable":
+            return dict(ctx, status="ERROR")
+        if "STALE" in states:
+            return dict(ctx, status="STALE")
+        if any(state != "AVAILABLE" for state in states):
+            return ctx
+        for sym in required:
+            snap = symbols.get(sym)
+            if (not snap or type(snap["bar_count"]) is not int
+                    or snap["bar_count"] <= 0 or snap["gap_pct"] is None):
+                return ctx
+            minute = datetime.fromisoformat(evidence["symbols"][sym]["last_minute"])
+            if not timedelta(minutes=1) <= stamp - minute < timedelta(minutes=6):
+                return dict(ctx, status="STALE")
+            latest, prior = snap["latest_price"], snap["prior_close"]
+            if (not all(math.isfinite(x) and x > 0 for x in (latest, prior))
+                    or snap["gap_pct"] != row[sym.lower() + "_gap"]
+                    or not math.isclose(pct_change(latest, prior), snap["gap_pct"], abs_tol=1e-12)):
+                return dict(ctx, status="ERROR")
+        spy = symbols["SPY"]
+        samples = evidence["vix"]
+        if (spy["bar_count"] < 2 or spy["premarket_change_pct"] is None
+                or not math.isfinite(spy["premarket_change_pct"])
+                or row["vix_15m"] is None or not math.isfinite(row["vix_15m"])
+                or not samples or len(samples) != 16):
+            return ctx
+        if (evidence["vix_source"] != "^VIX"
+                or any(type(t) is not int for t in samples)):
+            return dict(ctx, status="ERROR")
+        if (any(b - a != 60 for a, b in zip(samples, samples[1:]))
+                or not 60 <= stamp.timestamp() - samples[-1] < 360):
+            return dict(ctx, status="STALE")
+        bias, score, _ = premarket_bias_from(symbols, {"change_15m": row["vix_15m"]})
+        if bias != ctx["bias"] or score != ctx["bias_score"]:
+            return dict(ctx, status="ERROR")
+        return dict(ctx, status="AVAILABLE")
+    except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError):
+        return dict(ctx, status="ERROR")
+
+
 def load_latest_premarket_context(session_date=None):
     global _PREMARKET_CONTEXT
+    day = session_date or market_now().date().isoformat()
+    _PREMARKET_CONTEXT = dict(session_date=day, status="INCOMPLETE", bias_score=None)
     try:
         with db_connect() as conn:
-            if session_date:
-                row = conn.execute(
-                    "SELECT * FROM premarket_intelligence WHERE session_date=? ORDER BY ts DESC LIMIT 1",
-                    (session_date,),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    "SELECT * FROM premarket_intelligence ORDER BY ts DESC LIMIT 1"
-                ).fetchone()
-        if row:
-            data = dict(row)
-            _PREMARKET_CONTEXT = {
-                "session_date": data.get("session_date"),
-                "bias": data.get("bias") or "UNAVAILABLE",
-                "bias_score": float(data.get("bias_score") or 50.0),
-                "generated_at": data.get("ts"),
-                "status": "AVAILABLE",
-                "regime_state": data.get("regime_state"),
-                "geo_status": data.get("geo_status"),
-                "social_status": data.get("social_status"),
-            }
-    except Exception:
-        pass
+            conn.execute("BEGIN")
+            row = conn.execute(
+                "SELECT * FROM premarket_intelligence WHERE session_date=? ORDER BY ts DESC LIMIT 1",
+                (day,)).fetchone()
+            if row:
+                children = conn.execute(
+                    "SELECT * FROM premarket_symbols WHERE intelligence_id=? AND session_date=? AND ts=?",
+                    (row["id"], day, row["ts"])).fetchall()
+                symbols = {s["symbol"]: dict(s) for s in children}
+                if len(children) != len(symbols):
+                    raise ValueError("duplicate assessment symbol")
+                _PREMARKET_CONTEXT = assessed_context(dict(row), symbols)
+    except (sqlite3.Error, KeyError, ValueError, TypeError, OSError):
+        _PREMARKET_CONTEXT["status"] = "ERROR"
     return _PREMARKET_CONTEXT
 
 
 def premarket_context_adjustment(symbol):
     ctx = _PREMARKET_CONTEXT
-    if not PREMARKET_ENABLED or ctx.get("status") != "AVAILABLE":
+    if (not PREMARKET_ENABLED or ctx.get("status") != "AVAILABLE"
+            or not current_assessment(ctx, market_now())):
         return 0.0
     now_et = market_now()
     if ctx.get("session_date") != now_et.date().isoformat():
@@ -1085,16 +1193,24 @@ def premarket_completed_offsets(session_date):
 
 def run_premarket_assessment(clock, scheduled_offset):
     global _PREMARKET_CONTEXT
+    _PREMARKET_CONTEXT = {"status": "ERROR", "bias_score": None}
     next_open = _aware_utc(clock.next_open)
     session_date = _session_date(next_open)
     symbols = {}
     for sym in ("SPY","QQQ","XLF","FAS","FAZ"):
         symbols[sym] = premarket_symbol_snapshot(sym, next_open)
 
-    vix = fetch_vix()
+    vix = fetch_vix(premarket=True)
     geo = geo_snapshot()
     regime = market_regime_shadow(vix)
     bias, bias_score, reasons = premarket_bias_from(symbols, vix)
+    evidence = {
+        "symbols": {sym: {k: snap[k] for k in ("prior_state", "minute_state", "last_minute")}
+                    for sym, snap in symbols.items()},
+        "vix_source": vix.get("source"),
+        "vix": vix.get("samples") if vix.get("source") == "^VIX" else None,
+    }
+    reasons.append("COVERAGE_V1=" + json.dumps(evidence, sort_keys=True))
     intel_id = f"{session_date}:{int(scheduled_offset)}"
 
     row = {
@@ -1116,9 +1232,12 @@ def run_premarket_assessment(clock, scheduled_offset):
         "fas_gap": (symbols["FAS"] or {}).get("gap_pct"),
         "faz_gap": (symbols["FAZ"] or {}).get("gap_pct"),
         "vix_level": vix.get("level"),
-        "vix_15m": vix.get("change_15m"),
+        "vix_15m": vix.get("change_15m") if evidence["vix"] else None,
         "reasons_json": json.dumps(reasons),
     }
+    context = assessed_context(row, symbols)
+    reasons.append("BIAS_STATUS=" + context["status"])
+    row["reasons_json"] = json.dumps(reasons)
     with db_connect() as conn:
         conn.execute(
             """INSERT OR REPLACE INTO premarket_intelligence(
@@ -1138,7 +1257,7 @@ def run_premarket_assessment(clock, scheduled_offset):
                 "intelligence_id": intel_id,
                 "ts": row["ts"],
                 "session_date": session_date,
-                **snap,
+                **{k: v for k, v in snap.items() if k not in evidence["symbols"][sym]},
             }
             conn.execute(
                 """INSERT OR REPLACE INTO premarket_symbols(
@@ -1153,18 +1272,9 @@ def run_premarket_assessment(clock, scheduled_offset):
             append_csv(daily_paths()["premarket_symbols"], srow)
     append_csv(daily_paths()["premarket_intelligence"], row)
 
-    _PREMARKET_CONTEXT = {
-        "session_date": session_date,
-        "bias": bias,
-        "bias_score": bias_score,
-        "generated_at": row["ts"],
-        "status": "AVAILABLE",
-        "regime_state": regime.get("state"),
-        "geo_status": geo.get("status"),
-        "social_status": row["social_status"],
-    }
+    _PREMARKET_CONTEXT = context
     tmp = PREMARKET_STATE_PATH.with_suffix(PREMARKET_STATE_PATH.suffix + ".tmp")
-    tmp.write_text(json.dumps({"intelligence": row, "symbols": symbols}, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps({"intelligence": row, "symbols": symbols, "context": context}, indent=2), encoding="utf-8")
     tmp.replace(PREMARKET_STATE_PATH)
 
     def fmt_gap(sym):
@@ -1172,8 +1282,8 @@ def run_premarket_assessment(clock, scheduled_offset):
         return "n/a" if g is None else f"{float(g)*100:+.2f}%"
 
     log.info(
-        "PREMARKET %dm | bias=%s %.0f | SPY %s | QQQ %s | XLF %s | FAS %s | FAZ %s | geo=%s | social=%s",
-        int(scheduled_offset), bias, bias_score,
+        "PREMARKET %dm | coverage=%s | bias=%s %.0f | SPY %s | QQQ %s | XLF %s | FAS %s | FAZ %s | geo=%s | social=%s",
+        int(scheduled_offset), context["status"], bias, bias_score,
         fmt_gap("SPY"), fmt_gap("QQQ"), fmt_gap("XLF"), fmt_gap("FAS"), fmt_gap("FAZ"),
         geo.get("status"), row["social_status"],
     )
