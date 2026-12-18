@@ -5,14 +5,14 @@
   },
   "daily": {
     "buy_orders": 3,
-    "closed_trades": 4,
-    "decision_rows": 3691,
-    "losses": 4,
-    "order_rows": 7,
-    "realized_pnl_usd": -90.82,
-    "sell_orders": 4,
-    "win_rate_pct": 0.0,
-    "wins": 0
+    "closed_trades": 1,
+    "decision_rows": 3677,
+    "losses": 0,
+    "order_rows": 4,
+    "realized_pnl_usd": 74.34,
+    "sell_orders": 1,
+    "win_rate_pct": 100.0,
+    "wins": 1
   },
   "eod_notification": {
     "device_delivery_verified": false,
@@ -23,14 +23,14 @@
     "broker_reconciliation_blocker": "BROKER_HISTORY_REVIEW_DAY_UTC_ONLY",
     "calculation": "CLOSED_LOT_PNL_DIVIDED_BY_CLOSED_LOT_COST",
     "classification": "MODELED_PAPER",
-    "daily_closed_lot_cost_basis_usd": 9999.96,
-    "daily_closed_lot_realized_return_pct": -0.9083,
+    "daily_closed_lot_cost_basis_usd": 2499.99,
+    "daily_closed_lot_realized_return_pct": 2.9736,
     "daily_one_percent_invested_goal_met": null,
     "daily_peak_deployed_cost_basis_usd": null,
     "daily_portfolio_return_on_peak_deployed_capital_pct": null,
     "first_observed_fill_date": "2026-05-06",
     "inception_evidence_status": "MISSING",
-    "since_first_observed_fill_closed_lot_return_pct": -0.5183,
+    "since_first_observed_fill_closed_lot_return_pct": -0.3816,
     "since_first_observed_fill_portfolio_drawdown_pct": null,
     "since_first_observed_fill_portfolio_return_pct": null,
     "since_first_observed_fill_sessions": null,
@@ -49,11 +49,11 @@
   },
   "paper_account_observation": {
     "cash_flows_reconciled": false,
-    "daily_account_change_pct": -0.0879,
+    "daily_account_change_pct": 0.162,
     "inception_portfolio_return_pct": null,
     "invested_capital_daily_return_pct": null,
-    "observed_session_count": 31,
-    "observed_window_account_change_pct": -2.6998,
+    "observed_session_count": 34,
+    "observed_window_account_change_pct": -2.2152,
     "observed_window_max_drawdown_pct": 2.6998,
     "source": "ALPACA_PAPER_ACCOUNT",
     "status": "PAPER_ACCOUNT_CHANGE_UNADJUSTED_CASH_FLOWS"
@@ -61,32 +61,32 @@
   "paper_only": true,
   "proposal_ids": [
     {
-      "id": "P-STOCK-20261215-01",
+      "id": "P-STOCK-20261218-01",
       "status": "PENDING"
     },
     {
-      "id": "P-STOCK-20261215-02",
+      "id": "P-STOCK-20261218-02",
       "status": "PENDING"
     },
     {
-      "id": "P-STOCK-20261215-03",
+      "id": "P-STOCK-20261218-03",
       "status": "PENDING"
     },
     {
-      "id": "P-STOCK-20261215-04",
+      "id": "P-STOCK-20261218-04",
       "status": "PENDING"
     },
     {
-      "id": "P-STOCK-20261215-05",
+      "id": "P-STOCK-20261218-05",
       "status": "PENDING"
     },
     {
-      "id": "P-STOCK-20261215-06",
+      "id": "P-STOCK-20261218-06",
       "status": "PENDING"
     }
   ],
   "quality": "LIMITED",
-  "review_date": "2026-12-15",
+  "review_date": "2026-12-18",
   "review_source": "OPENAI",
   "schema": "stocktracker_sanitized_summary_v1",
   "shadow": {
