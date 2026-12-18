@@ -1,9 +1,6 @@
 {
   "broker_trade_health_verified": false,
-  "daily_review_last_run_utc": "2026-12-17T21:35:00+00:00",
-  "daily_review_last_task_result": 1,
-  "daily_review_task_state": "Ready",
-  "daily_review_task_status": "TASK_NAME_OBSERVED",
+  "daily_review_task_status": "UNVERIFIED",
   "disk_code_sha256": "15d44475b7bbf0b6afec1f9d256a8fe148cddb2f76d97b34a7551a43cfd0b49b",
   "disk_dependencies_sha256": "bde3974e9065e26881b3f01d4b721ae2cf7e550456390e1fc066eac61019f81f",
   "eod_notification_receipt": {
@@ -14,7 +11,7 @@
   "git_head": "64d908e51b9fbbab85796257c30ff49d9d3b5e71",
   "in_memory_trader_digest_verified": false,
   "loaded_dependencies_verified": false,
-  "observed_at_utc": "2026-12-18T04:37:48.047099+00:00",
+  "observed_at_utc": "2026-12-18T05:15:25.271031+00:00",
   "post_sync_eod_verified": false,
   "process_identity_observed": true,
   "processes_stable": false,
