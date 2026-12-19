@@ -7,6 +7,9 @@ eight independent shadows. Cash earns zero. No deposits or withdrawals.
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
+from hashlib import sha256
+import json
+from zoneinfo import ZoneInfo
 
 METHODS = ("momentum", "geo_oil", "vix", "regime", "premarket",
            "xlf_fas_faz", "zpta", "combined")
@@ -100,7 +103,8 @@ def scorecard(*, capital, universe, scheduled, frames, session_open, as_of, cost
     """
     initial = amount(capital)
     fee = amount(cost_bps, zero=True)/10000
-    require(fee < 1 and isinstance(max_age,timedelta) and max_age>timedelta(0), "invalid policy")
+    require(Decimal("0.0005") <= fee < 1 and isinstance(max_age,timedelta)
+            and max_age>timedelta(0), "invalid policy")
     require(universe and len(set(universe)) == len(universe)
             and all(isinstance(s,str) and s.strip()==s and s for s in universe), "invalid universe")
     require(stamp(session_open) <= stamp(as_of), "invalid session")
@@ -134,7 +138,7 @@ def scorecard(*, capital, universe, scheduled, frames, session_open, as_of, cost
                         and set(symbols)<=set(universe), "invalid or overlapping targets")
                 # One common share per symbol, no pyramiding or leverage.
                 book.apply({s:Decimal(1) for s in symbols},quotes,fee,at)
-        require(previous >= session_open, "no current session observations")
+        require(previous >= session_open and as_of-previous <= max_age, "missing final mark")
         return dict(scope="offline shadow only", baseline=initial, cash_benchmark=initial,
                     observed=len(frames), expected=len(scheduled), missing=0, last_observed=previous,
                     books={m:b.report(initial,session_open) for m,b in books.items()})
@@ -154,3 +158,63 @@ def coverage(**inputs):
                     missing_method_rows={m:sum(not isinstance(f,dict)
                         or not isinstance(f.get("methods"),dict) or m not in f["methods"]
                         for f in frames) for m in METHODS})
+
+
+def fingerprint(value):
+    """Canonical digest for comparison with independently retained inputs."""
+    def encode(x):
+        if isinstance(x,datetime):
+            return {"timestamp":stamp(x).isoformat()}
+        if isinstance(x,timedelta):
+            return {"microseconds":x//timedelta(microseconds=1)}
+        if isinstance(x,Decimal):
+            return {"decimal":str(x)}
+        raise TypeError("unsupported value")
+    raw = json.dumps(value,default=encode,sort_keys=True,separators=(",",":"),allow_nan=False)
+    return sha256(raw.encode()).hexdigest()
+
+
+def shadow_section(day, *, inputs, versions, slots, schedule_digest, observations_digest):
+    """Append only to an offline scorecard. The caller must verify source custody.
+
+    Freeze the schedule, method versions and policy before the first observation.
+    Retain the observed frame digest separately at the audit cutoff. Digest
+    agreement alone cannot prove the origin or completeness of observations.
+    """
+    title = "### Independent methodology shadows"
+    unavailable = title+"\n\nUnavailable. No verified matched coverage for this session."
+    try:
+        config = {k:v for k,v in inputs.items() if k!="frames"}
+        require(set(versions)==set(METHODS) and all(isinstance(v,str) and v.strip()
+                for v in versions.values()),"missing method version")
+        require(fingerprint([config,versions,slots])==schedule_digest and
+                fingerprint(inputs["frames"])==observations_digest, "revised evidence")
+        require(set(slots)==set(inputs["scheduled"]), "incomplete frozen schedule")
+        eastern = ZoneInfo("America/New_York")
+        for t in (inputs["session_open"],inputs["as_of"]):
+            require(stamp(t).astimezone(eastern).date().isoformat()==day,"wrong scorecard date")
+        for frame in inputs["frames"]:
+            require(slots[frame["id"]]==(frame["decision"],frame["at"]), "slot drift")
+            for method,signal in frame["methods"].items():
+                require(signal["version"]==versions[method],"method drift")
+        summary = scorecard(**inputs)
+    except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError):
+        return unavailable
+    lines = [title,"",
+             "Offline only. Each row has its own capital and is excluded from paper account totals.",
+             f"Initial capital per book and flat cash benchmark: {summary['baseline']}. "
+             f"Matched frames: {summary['observed']}/{summary['expected']}. "
+             f"Last mark: {summary['last_observed'].isoformat()}.",
+             "One share per selected symbol. Longs marked at bid. "
+             "Costs use the observed spread and a common per-side friction assumption. "
+             "Drawdown uses observed marks only. Results are descriptive.",
+             "", "| Method | Open | Close | Realized | Unrealized | Session | Cumulative TWR vs cash | Drawdown | Exposure | Friction | Spread vs mid | W/L/Flat |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for method,b in summary["books"].items():
+        daily = "N/A" if b["session_return"] is None else f"{b['session_return']:+.3%}"
+        lines.append(f"| {method} | {b['opening']:.2f} | {b['closing']:.2f} | "
+                     f"{b['realized']:+.2f} | {b['unrealized']:+.2f} | {daily} | "
+                     f"{b['cash_excess_return']:+.3%} | {b['observed_drawdown']:.3%} | "
+                     f"{b['exposure']:.2f} | {b['friction']:.4f} | {b['spread_cost_vs_mid']:.4f} | "
+                     f"{b['wins']}/{b['losses']}/{b['breakeven']} |")
+    return "\n".join(lines)

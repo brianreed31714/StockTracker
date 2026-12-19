@@ -1,8 +1,10 @@
 import unittest
+import ast
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from research.method_books import METHODS, scorecard, coverage
+from research.method_books import METHODS, scorecard, coverage, fingerprint, shadow_section
 
 
 class MethodBooks(unittest.TestCase):
@@ -20,8 +22,63 @@ class MethodBooks(unittest.TestCase):
                                  for m in METHODS})
         self.rows = [frame(0,98),frame(1,110),frame(2,105)]
         self.params = dict(capital=1000, universe=["SYN"],scheduled=[r["id"] for r in self.rows],
-                           frames=self.rows,session_open=start,as_of=start+timedelta(minutes=3),
+                           frames=self.rows,session_open=start,as_of=self.rows[-1]["at"],
                            cost_bps=10,max_age=second)
+        self.versions = {m:"fixture-v1" for m in METHODS}
+        for row in self.rows:
+            for signal in row["methods"].values():
+                signal["version"]="fixture-v1"
+
+    def packet(self):
+        config={k:v for k,v in self.params.items() if k!="frames"}
+        slots={f["id"]:(f["decision"],f["at"]) for f in self.rows}
+        return dict(inputs=self.params, versions=self.versions,slots=slots,
+                    schedule_digest=fingerprint([config,self.versions,slots]),
+                    observations_digest=fingerprint(self.rows))
+
+    def test_scorecard_is_separate_and_optional(self):
+        path=Path(__file__).resolve().parents[1]/"daily_model_review.py"
+        tree=ast.parse(path.read_bytes())
+        tree.body=[n for n in tree.body if isinstance(n,ast.FunctionDef)
+                   and n.name=="performance_markdown"]
+        namespace={}
+        exec(compile(tree,str(path),"exec"),namespace)
+        render=namespace["performance_markdown"]
+        metrics={"review_date":"2026-12-18"}
+        before=render(metrics,{})
+        output=render(metrics,{},offline_shadows=self.packet())
+        self.assertTrue(output.startswith(before))
+        self.assertNotIn("Independent methodology shadows",before)
+        self.assertEqual(metrics,{"review_date":"2026-12-18"})
+        for method in METHODS:
+            self.assertEqual(output.count(f"| {method} |"),1)
+
+    def test_different_day(self):
+        self.assertIn("Unavailable",shadow_section("2026-12-17",**self.packet()))
+
+    def test_revised_capital(self):
+        packet=self.packet()
+        self.params["capital"]=500
+        self.assertIn("Unavailable",shadow_section("2026-12-18",**packet))
+
+    def test_revised_quote(self):
+        packet=self.packet()
+        self.rows[0]["quotes"]["SYN"]["bid"]=97
+        self.assertIn("Unavailable",shadow_section("2026-12-18",**packet))
+
+    def test_changed_method(self):
+        self.rows[0]["methods"]["vix"]["version"]="changed"
+        self.assertIn("Unavailable",shadow_section("2026-12-18",**self.packet()))
+
+    def test_changed_schedule(self):
+        packet=self.packet()
+        self.rows[0]["decision"]+=timedelta(microseconds=1)
+        packet["observations_digest"]=fingerprint(self.rows)
+        self.assertIn("Unavailable",shadow_section("2026-12-18",**packet))
+
+    def test_stale_last_mark(self):
+        self.params["as_of"]+=timedelta(seconds=5)
+        self.assertIsNone(coverage(**self.params)["books"])
 
     def test_isolation_and_bridge(self):
         result = scorecard(**self.params)

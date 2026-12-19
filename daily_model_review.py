@@ -151,7 +151,7 @@ def ai_review(metrics):
     )
     return json.loads(resp.output_text)
 
-def performance_markdown(metrics, review):
+def performance_markdown(metrics, review, *, offline_shadows=None):
     r = metrics.get("realized") or {}
     o = metrics.get("orders") or {}
     d = metrics.get("decisions") or {}
@@ -262,6 +262,9 @@ def performance_markdown(metrics, review):
         f"- {len(review.get('proposals') or [])} proposal(s) drafted for human review.",
         "",
     ]
+    if offline_shadows is not None:
+        from research.method_books import shadow_section
+        lines.extend(["", shadow_section(metrics.get("review_date"), **offline_shadows)])
     return "\n".join(lines)
 
 def send_push(date_text, review, metrics=None):
