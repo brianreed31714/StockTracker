@@ -1,4 +1,6 @@
 import sqlite3
+import ast
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import Mock
@@ -61,6 +63,22 @@ class RuntimeTests(TestCase):
         self.assertEqual(result["gross_realized"], 3)
         self.assertEqual(result["gaps"], {"quant": 2})
         self.assertIn("B/S: 1/1", " ".join(lines(result)))
+        # Load the actual formatters without starting the production review or loading credentials.
+        path = Path(__file__).with_name("daily_model_review.py")
+        tree = ast.parse(path.read_bytes())
+        tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ("performance_markdown", "prompt_for")]
+        import json
+        ns = {"json": json, "MIN_SAMPLES": 12}
+        exec(compile(tree, str(path), "exec"), ns)
+        metrics = {"review_date": "2026-12-21"}
+        baseline = ns["performance_markdown"](metrics, {})
+        prompt = ns["prompt_for"](metrics)
+        metrics["nvdl_news_quant"] = result
+        output = ns["performance_markdown"](metrics, {})
+        self.assertTrue(output.startswith(baseline))
+        self.assertIn("Gross realized $+3.00", output)
+        self.assertEqual(ns["prompt_for"](metrics), prompt)
         self.assertEqual(summarize(self.db, "2026-12-22", "2026-12-23")["status"], "no dated marks")
 
     def test_high_water(self):
