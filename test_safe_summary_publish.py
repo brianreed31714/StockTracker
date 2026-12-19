@@ -162,5 +162,45 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(bridge.summary_from(report)["eod_notification"]["provider_accepted"])
 
 
+class PublicationDiagnosticTests(unittest.TestCase):
+    def test_initial_policy_rejection_and_later_divergence(self):
+        import subprocess
+        remote = "parent refs/heads/main"
+        replies = iter(["child", "parent", "file", remote, None, remote, None, remote, None, remote])
+
+        def git(argv, **kwargs):
+            value = next(replies)
+            return subprocess.CompletedProcess(argv, int(value is None), value, "GH013 PRIVATE_TOKEN")
+
+        with patch("subprocess.run", side_effect=git), patch("time.sleep"):
+            with self.assertRaisesRegex(bridge.PublicationFailure, "^REMOTE_POLICY$"):
+                bridge.publish_commit("parent", {"file"})
+        with patch.object(bridge, "git", side_effect=["main", "child", remote]):
+            with self.assertRaisesRegex(bridge.PublicationFailure, "^MAIN_DIVERGED; reconcile via PR$"):
+                bridge.validate_git_safe("2026-12-15")
+
+    def test_local_log_excludes_untrusted_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for message in ("GH006 PRIVATE", "Authentication failed PRIVATE",
+                            "Could not resolve host PRIVATE", "PRIVATE"):
+                bridge.record_failure(root, "2026-12-15", bridge.classify_failure(message))
+            log = (root / "deploy/state/summary_publish_failures.jsonl").read_text()
+            self.assertNotIn("PRIVATE", log)
+            self.assertEqual([json.loads(line)["code"] for line in log.splitlines()],
+                             ["REMOTE_POLICY", "AUTH_OR_PERMISSION", "NETWORK", "GIT_UNCLASSIFIED"])
+
+    def test_no_raw_failure_message_in_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(bridge, "read_json", return_value=fixture()), patch.object(
+                    bridge, "validate_git_safe", side_effect=bridge.PublicationFailure(bridge.Failure.DIVERGED)):
+                with self.assertRaises(bridge.PublicationFailure):
+                    bridge.publish(root)
+            log = json.loads((root / "deploy/state/summary_publish_failures.jsonl").read_text())
+            self.assertEqual(set(log), {"day", "code", "utc"})
+            self.assertEqual(log["code"], "MAIN_DIVERGED")
+
+
 if __name__ == "__main__":
     unittest.main()
