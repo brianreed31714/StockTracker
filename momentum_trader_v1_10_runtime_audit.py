@@ -60,10 +60,14 @@ apply_repository_eod_policy()
 
 # ---------------- Configuration ----------------
 PAPER_ONLY = True
+NVDL_ENABLED = os.getenv("NVDL_PAPER_ENABLED", "0") == "1" and PAPER_ONLY is True
 TRADE_SYMBOLS = [s.strip().upper() for s in os.getenv(
     "TRADE_SYMBOLS", "XOM,WMT,AMZN,AAPL,NVDA,TSLA,NBIS,SPY,QQQ,GLD"
 ).split(",") if s.strip()]
 CONTEXT_SYMBOLS = ["SPY", "QQQ", "GLD", "USO"]
+if NVDL_ENABLED and "NVDL" in TRADE_SYMBOLS:
+    raise ValueError("NVDL cannot be shared with the generic momentum strategy")
+PORTFOLIO_SYMBOLS = TRADE_SYMBOLS + (["NVDL"] if NVDL_ENABLED else [])
 SHADOW_FINANCIAL_SYMBOLS = ["XLF", "FAS", "FAZ"]
 VIX_FALLBACK_SYMBOL = os.getenv("VIX_FALLBACK_SYMBOL", "VIXY")
 
@@ -1429,7 +1433,7 @@ def all_positions():
     out={}
     try:
         for p in trading.get_all_positions():
-            if p.symbol in TRADE_SYMBOLS:
+            if p.symbol in PORTFOLIO_SYMBOLS:
                 out[p.symbol]={"symbol":p.symbol,"qty":float(p.qty),"avg_entry_price":float(p.avg_entry_price),"market_value":abs(float(p.market_value)),"unrealized_pl":float(p.unrealized_pl),"current_price":float(p.current_price)}
     except Exception: log.exception("Position fetch failed")
     return out
@@ -1565,13 +1569,13 @@ def maybe_send_stock_eod_report():
 def sync_fills():
     """Long-only FIFO-ish ledger per symbol from Alpaca closed orders."""
     try:
-        req=GetOrdersRequest(status="closed",symbols=TRADE_SYMBOLS,limit=500)
+        req=GetOrdersRequest(status="closed",symbols=PORTFOLIO_SYMBOLS,limit=500)
         orders=list(trading.get_orders(filter=req))
     except Exception: return
     fills=[]
     for o in orders:
         fq=float(getattr(o,"filled_qty",0) or 0); fp=float(getattr(o,"filled_avg_price",0) or 0); ft=getattr(o,"filled_at",None)
-        if fq>0 and fp>0 and ft and str(getattr(o,"symbol","")) in TRADE_SYMBOLS:
+        if fq>0 and fp>0 and ft and str(getattr(o,"symbol","")) in PORTFOLIO_SYMBOLS:
             side=str(o.side).lower().split(".")[-1]; fills.append((ft,str(o.id),o.symbol,side,fq,fp))
     fills.sort(key=lambda x:x[0])
     with db_connect() as c:
@@ -1773,6 +1777,30 @@ def write_runtime_audit():
         log.error("NBIS absent from runtime TRADE_SYMBOLS; inspect local .env overrides")
 
 
+def nvdl_cycle(now, opened, close):
+    from contextlib import closing
+    from nvdl_inputs import collect_inputs, latest_quote
+    from nvdl_runtime import tick
+
+    def unavailable(*args):
+        raise PermissionError("NVDA inference allocation unverified")
+
+    def blocked(side, reason, at):
+        log.warning("NVDL route inactive: %s %s", side, reason)
+
+    with closing(db_connect()) as db:
+        def collect():
+            return collect_inputs(db, get=requests.get, bars=get_recent_bars,
+                                  snapshot=snapshot_from_bars, score=technical_score,
+                                  quote=lambda: latest_quote(data_client, ALPACA_DATA_FEED),
+                                  opened=opened, clock=utc_now)
+        return tick(db, now=now, opened=opened, close=close, paper=PAPER_ONLY,
+                    positions=all_positions(), entry_allowed=False, collect=collect,
+                    limits=dict(stop=STOP_LOSS_PCT, take=TAKE_PROFIT_PCT,
+                                activation=TRAILING_STOP_ACTIVATION_PCT, trail=TRAILING_STOP_PCT),
+                    classify=unavailable, clock=utc_now, route=blocked)
+
+
 def main():
     write_runtime_audit()
     init_db(); acct=trading.get_account()
@@ -1803,8 +1831,18 @@ def main():
                     load_latest_premarket_context(session_date)
 
                 warmup = market_warmup_remaining_minutes()
+                if NVDL_ENABLED:
+                    opened = now.astimezone(MARKET_TZ).replace(hour=9, minute=30, second=0,
+                                                               microsecond=0).astimezone(timezone.utc)
+                    try:
+                        nvdl_cycle(now, opened, _aware_utc(clock.next_close))
+                    except Exception:
+                        log.exception("NVDL evaluation failed")
                 if warmup > 0:
                     target = now + timedelta(minutes=warmup)
+                    if NVDL_ENABLED:
+                        from nvdl_runtime import wake_target
+                        target = wake_target(now, opened, target)
                     sleep_until(target, f"MARKET OPEN WARMUP ({warmup:.0f}m remaining)")
                     continue
 
