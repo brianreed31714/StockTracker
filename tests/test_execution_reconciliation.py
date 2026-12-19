@@ -2,7 +2,7 @@ from copy import deepcopy
 from sqlite3 import connect, IntegrityError
 import unittest
 
-from analysis.execution_reconciliation import reconcile
+from analysis.execution_reconciliation import reconcile, quantity_diagnostic
 
 
 class ExecutionAudit(unittest.TestCase):
@@ -53,7 +53,26 @@ class ExecutionAudit(unittest.TestCase):
 
     def test_gap(self):
         with self.assertRaisesRegex(ValueError,"execution gap"):
+            quantity_diagnostic(self.rows[1:], self.orders)
+        with self.assertRaisesRegex(ValueError,"execution gap"):
             self.audit(executions=self.rows[1:])
+
+    def test_fractional_timestamp_inversion(self):
+        self.rows[0].update(transaction_time=self.day+"T15:01:00.001Z", qty="0.5", cum_qty="0.5")
+        self.rows[1].update(qty="2.5")
+        self.orders[0]["filled_avg_price"]="12.5"
+        result=quantity_diagnostic(self.rows, self.orders)
+        self.assertTrue(result["x"]["inverted"])
+        self.assertEqual(result["x"]["notional"],37.5)
+        with self.assertRaisesRegex(ValueError,"ambiguous execution chronology"):
+            self.audit()
+        self.assertEqual(self.counts(),[0,0,0,1])
+
+    def test_tied_timestamps(self):
+        self.rows[0]["transaction_time"]=self.rows[1]["transaction_time"]
+        self.assertTrue(quantity_diagnostic(self.rows,self.orders)["x"]["tied"])
+        with self.assertRaisesRegex(ValueError,"ambiguous execution chronology"):
+            self.audit()
 
     def test_unverified_basis(self):
         with self.assertRaisesRegex(ValueError,"opening basis"):

@@ -33,6 +33,46 @@ def timestamp(value):
     return dt.astimezone(timezone.utc)
 
 
+def quantity_chain(parts):
+    """Cumulative quantities can establish additivity, never causal timestamps."""
+    ordered = sorted(parts, key=lambda x: x[1])
+    qty = value = Decimal(0)
+    for i, (_, cumulative, size, price, row) in enumerate(ordered):
+        require(row["type"] == ("fill" if i == len(ordered)-1 else "partial_fill"),
+                "invalid fill sequence")
+        qty += size
+        value += size * price
+        require(cumulative == qty, "execution gap")
+    return ordered, qty, value
+
+
+def quantity_diagnostic(executions, orders):
+    """Read-only order totals only. No inventory, realized result or ledger rows."""
+    groups, result, seen = defaultdict(list), {}, set()
+    for row in executions:
+        eid = identity(row["id"])
+        require(eid not in seen and row["activity_type"] == "FILL", "invalid execution")
+        seen.add(eid)
+        groups[identity(row["order_id"])].append(
+            (timestamp(row["transaction_time"]), amount(row["cum_qty"]),
+             amount(row["qty"]), amount(row["price"]), row))
+    for order in orders:
+        oid = identity(order["id"])
+        require(oid in groups and oid not in result and order["status"] == "filled",
+                "order mismatch")
+        parts, qty, value = quantity_chain(groups[oid])
+        require(all((p[-1]["symbol"], p[-1]["side"]) == (order["symbol"], order["side"])
+                    for p in parts), "identity mismatch")
+        require(qty == amount(order["filled_qty"]), "quantity mismatch")
+        require(abs(value/qty - amount(order["filled_avg_price"])) <= Decimal("0.0000005"),
+                "price mismatch")
+        times = [p[0] for p in parts]
+        result[oid] = dict(qty=qty, notional=value, first=min(times), last=max(times),
+                           inverted=times != sorted(times), tied=len(times) != len(set(times)))
+    require(groups and set(groups) == set(result), "incomplete orders")
+    return result
+
+
 def reconcile(db, *, opened, closed, executions, orders, opening, closing):
     """Validate execution-level quantities against complete terminal orders.
 
@@ -82,17 +122,13 @@ def reconcile(db, *, opened, closed, executions, orders, opening, closing):
                 symbol, side = identity(order["symbol"]), order["side"]
                 require(symbol in book and side in ("buy", "sell"), "unknown position")
                 require(order["status"] == "filled", "nonfinal order")
-                parts = sorted(groups[oid], key=lambda x: x[:2])
+                parts, qty, value = quantity_chain(groups[oid])
+                require(all(a[0] < b[0] for a,b in zip(parts, parts[1:])),
+                        "ambiguous execution chronology")
                 require(symbol not in last or parts[0][0] > last[symbol], "ambiguous ordering")
                 last[symbol] = parts[-1][0]
-                qty = value = Decimal(0)
-                for i, (_, cumulative, size, price, row) in enumerate(parts):
+                for _, _, _, _, row in parts:
                     require((symbol, side) == (row["symbol"], row["side"]), "identity mismatch")
-                    require(row["type"] == ("fill" if i == len(parts)-1 else "partial_fill"),
-                            "invalid fill sequence")
-                    qty += size
-                    value += size * price
-                    require(cumulative == qty, "execution gap")
                 require(qty == amount(order["filled_qty"]), "quantity mismatch")
                 average = value / qty
                 # Same half-microdollar tolerance as the dated order-level check.
