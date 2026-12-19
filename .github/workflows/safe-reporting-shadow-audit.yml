@@ -49,6 +49,7 @@ jobs:
           python -m compileall -q safe_summary_publish.py sync_proposals_to_git.py research infrastructure/paper_equity_capture.py infrastructure/invested_capital_audit.py build_daily_review_bundle.py daily_model_review.py
           python -m unittest -v test_safe_summary_publish test_paper_equity_capture test_paper_equity_bridge test_invested_capital_audit test_invested_capital_bridge test_invested_capital_history
           python -m unittest discover -v -s research -p "test_shadow_opportunity_audit.py"
+          python -m unittest discover -v -s research -p "test_stock25_matched.py"
       - name: Verify paper-only source still protected
         run: |
           python -c "from pathlib import Path; p=Path('momentum_trader_v1_10_runtime_audit.py').read_text(); assert 'PAPER_ONLY = True' in p and 'paper=True' in p"

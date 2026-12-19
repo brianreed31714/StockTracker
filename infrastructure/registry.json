@@ -176,6 +176,8 @@
         "sync_proposals_to_git.py",
         "safe_summary_publish.py",
         "research/shadow_opportunity_audit.py",
+        "research/stock25_matched.py",
+        "research/test_stock25_matched.py",
         "infrastructure/windows_activation_attestation.py",
         "infrastructure/host_status_publisher.py",
         "infrastructure/test_task_registration.py",
