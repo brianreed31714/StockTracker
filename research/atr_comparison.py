@@ -1,5 +1,7 @@
 """Offline, long-only STOCK-24 comparison. Never constructs bars from sampled prices."""
 from datetime import timedelta
+from hashlib import sha256
+import json
 from math import isfinite
 
 from research.shadow_opportunity_audit import FIXED_STOP_PCT, FIXED_TAKE_PCT, ONE_WAY_COST_BPS
@@ -76,11 +78,26 @@ def path(bars, price, stop, target, bps):
     raise ValueError("unresolved exit")
 
 
+def receipt_digest(bars):
+    """Compare with an independently retained first-receipt manifest, never a re-fetch."""
+    rows = []
+    for bar in bars:
+        require(bar.get("revision") == 0 and type(bar["revision"]) is int,
+                "unknown or revised bar")
+        require(isinstance(bar.get("receipt_id"),str) and bar["receipt_id"].strip(),
+                "missing receipt")
+        rows.append([bar["receipt_id"],bar["revision"],bar["symbol"],bar["source"],
+                     bar["start"].isoformat(),bar["received"].isoformat(),bar["complete"],
+                     bar["open"],bar["high"],bar["low"],bar["close"]])
+    require(len({r[0] for r in rows}) == len(rows), "duplicate receipt")
+    return sha256(json.dumps(rows,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+
+
 def compare(*, episode, symbol, source, opened, closed, decision, entry_at,
-            history, future, one_way_bps=ONE_WAY_COST_BPS):
+            history, future, outcome_cutoff, pinned_digest, one_way_bps=ONE_WAY_COST_BPS):
     """Require a complete common 60-minute observation window and no imputation."""
     require(all(isinstance(s,str) and s.strip() for s in (episode,symbol,source)), "missing identity")
-    require(all(t.utcoffset() is not None for t in (opened,closed,decision,entry_at)),
+    require(all(t.utcoffset() is not None for t in (opened,closed,decision,entry_at,outcome_cutoff)),
             "naive session")
     require(entry_at.second == entry_at.microsecond == 0 and len(future)==60 and
             entry_at+60*MINUTE <= closed, "incomplete horizon")
@@ -88,6 +105,8 @@ def compare(*, episode, symbol, source, opened, closed, decision, entry_at,
     atr = thresholds(history, symbol, source, decision, entry_at, opened)
     for i, bar in enumerate(future):
         validate(bar, symbol, source, entry_at+i*MINUTE)
+        require(bar["received"] <= outcome_cutoff, "late outcome")
+    require(receipt_digest([*history,*future]) == pinned_digest, "receipt manifest mismatch")
     entry = future[0]["open"]
     ratio = atr/entry
     require(entry > 2*atr, "invalid stop")
@@ -96,6 +115,7 @@ def compare(*, episode, symbol, source, opened, closed, decision, entry_at,
     return dict(episode=episode, symbol=symbol, source=source, entry_at=entry_at,
                 entry=entry, atr=atr, bucket="low" if ratio<.0025 else "mid" if ratio<.005 else "high",
                 fixed=fixed, adaptive=adaptive, one_way_bps=one_way_bps,
+                outcome_cutoff=outcome_cutoff, receipt_sha256=pinned_digest,
                 ambiguous=fixed["ambiguous"] or adaptive["ambiguous"])
 
 
