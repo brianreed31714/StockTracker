@@ -75,19 +75,34 @@ def route(db, *, client, paper, action, reason, opened, close, clock, quote,
     else:
         if position is None or not float(position.qty) > 0:
             return "no long position"
+        # An empty open-order response cannot disprove an ambiguous submission.
+        # Require every previous sell to be terminal before selling any residual.
+        exits = db.execute("SELECT claim,order_id FROM nvdl_routes WHERE side='SELL' AND substr(ts,1,10)=?",
+                           (day,)).fetchall()
+        for prior, oid in exits:
+            if not oid:
+                return "unresolved exit"
+            status = client.get_order_by_id(oid)
+            if (status.client_order_id != prior or status.symbol != EXECUTION or
+                    status.status not in ("filled", "canceled", "expired", "rejected")):
+                return "unresolved exit"
         # Never sell an unrelated position. Check actual cumulative broker fills
         # rather than assuming that a submission filled.
         orders = client.get_orders(filter=GetOrdersRequest(
             status="closed", symbols=[EXECUTION], after=opened-timedelta(seconds=1), limit=500))
         if len(orders) >= 500:
             return "incomplete history"
+        if not {oid for _, oid in exits}.issubset({str(o.id) for o in orders if hasattr(o, "id")}):
+            return "exit history pending"
         net = Decimal(0)
         for order in orders:
             filled = Decimal(str(order.filled_qty or 0))
             if not filled:
                 continue
             if (not order.client_order_id.startswith(prefix) or not db.execute(
-                    "SELECT 1 FROM nvdl_routes WHERE claim=?", (order.client_order_id,)).fetchone()):
+                    "SELECT 1 FROM nvdl_routes WHERE claim=? AND side=? AND (order_id=? OR order_id IS NULL)",
+                    (order.client_order_id, "BUY" if order.side == "buy" else "SELL",
+                     str(order.id))).fetchone()):
                 return "ownership mismatch"
             net += filled if order.side == "buy" else -filled
         if net <= 0 or net != Decimal(str(position.qty)) or net != Decimal(str(position.qty_available)):
@@ -103,6 +118,11 @@ def route(db, *, client, paper, action, reason, opened, close, clock, quote,
                             or at >= close - timedelta(minutes=30)))):
         return "session or quote changed"
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        if not buying and db.execute(
+                "SELECT count(*) FROM nvdl_routes WHERE side='SELL' AND substr(ts,1,10)=?",
+                (day,)).fetchone()[0] != len(exits):
+            return "exit history changed"
         if not db.execute("INSERT OR IGNORE INTO nvdl_routes VALUES (?,?,?,?,NULL)",
                           (claim, at.isoformat(), action, reason)).rowcount:
             return "already claimed"

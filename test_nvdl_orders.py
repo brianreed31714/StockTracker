@@ -55,12 +55,28 @@ class PaperOrders(TestCase):
         self.client.get_all_positions.return_value = [Row(symbol="NVDL", qty="2", qty_available="2",
                                                           current_price=49)]
         self.assertEqual(self.send(action="SELL"), "unverified quantity")
-        fill = Row(filled_qty="2", client_order_id=buy.client_order_id, side="buy")
+        fill = Row(id="paper-id", filled_qty="2", client_order_id=buy.client_order_id, side="buy")
         self.client.get_orders.side_effect = [[], [fill]]
         self.assertEqual(self.send(action="SELL"), "submitted")
         sell = self.client.submit_order.call_args.kwargs["order_data"]
         self.assertEqual((sell.symbol, sell.qty, sell.side), ("NVDL", 2, "sell"))
         self.assertEqual(self.db.execute("select count(*) from orders").fetchone()[0], 2)
+        self.client.get_orders.side_effect = None
+        self.client.get_order_by_id.return_value = Row(client_order_id=sell.client_order_id,
+                                                       symbol="NVDL", status="new")
+        self.assertEqual(self.send(action="SELL"), "unresolved exit")
+        self.client.get_order_by_id.return_value.status = "filled"
+        self.assertEqual(self.send(action="SELL"), "exit history pending")
+        self.assertEqual(self.client.submit_order.call_count, 2)
+
+    def test_ambiguous_exit_blocks_next_minute(self):
+        self.send()
+        self.db.execute("INSERT INTO nvdl_routes VALUES(?,?,?,?,NULL)",
+                        ("unconfirmed", self.now.isoformat(), "SELL", "stop"))
+        self.client.get_all_positions.return_value = [Row(symbol="NVDL", qty="3")]
+        self.now += timedelta(minutes=1)
+        self.assertEqual(self.send(action="SELL"), "unresolved exit")
+        self.client.submit_order.assert_called_once()
 
     def test_timeout_not_replayed(self):
         self.client.submit_order.side_effect = TimeoutError()

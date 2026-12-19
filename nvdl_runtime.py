@@ -31,7 +31,7 @@ def risk_reason(position, close, now, high, *, stop, take, activation, trail):
 
 
 def tick(db, *, now, opened, close, paper, positions, limits, entry_allowed,
-         collect, classify, clock, route):
+         collect, classify, clock, route, drain=False):
     if paper is not True or not opened <= now < close:
         return
     pos = positions.get(EXECUTION)
@@ -50,13 +50,15 @@ def tick(db, *, now, opened, close, paper, positions, limits, entry_allowed,
             high = db.execute("SELECT high FROM nvdl_peak WHERE day=?",
                               (opened.isoformat(),)).fetchone()[0]
         reason = risk_reason(pos, close, now, high, **limits)
+        if drain:
+            reason = "rollback exit"
     if reason:
         # Do not wait for a news fetch or an inference to flatten.
         route("SELL", reason, now)
     if not due_slot(now, opened, close):
         return
     result = evaluate_slot(db, now=now, opened=opened, close=close, paper=paper,
-                           held=bool(pos), risk_exit=bool(reason), entry_allowed=entry_allowed,
+                           held=bool(pos), risk_exit=bool(reason), entry_allowed=entry_allowed and not drain,
                            collect=(lambda: (None, None, None, {"risk": reason})) if reason else collect,
                            classify=classify, clock=clock)
     if result and not reason and result[1] in ("BUY", "SELL"):

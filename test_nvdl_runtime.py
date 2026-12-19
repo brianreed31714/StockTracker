@@ -18,14 +18,21 @@ class RuntimeTests(TestCase):
         self.route, self.model = Mock(), Mock()
         self.collect = Mock(return_value=(None, None, None, {"quant": "incomplete regular window"}))
 
-    def visit(self, minute, price=None, paper=True):
+    def visit(self, minute, price=None, paper=True, drain=False):
         now = self.open + timedelta(minutes=minute)
         positions = {} if price is None else {
             "NVDL": dict(qty=1, avg_entry_price=100, current_price=price)}
         return tick(self.db, now=now, opened=self.open, close=self.close, paper=paper,
                     positions=positions, limits=dict(stop=.02, take=.05, activation=.01, trail=.0125),
                     entry_allowed=True, collect=self.collect, classify=self.model,
-                    clock=lambda: now, route=self.route)
+                    clock=lambda: now, route=self.route, drain=drain)
+
+    def test_drain_only(self):
+        self.visit(31, 100, drain=True)
+        self.assertEqual(self.route.call_args.args[:2], ("SELL", "rollback exit"))
+        self.assertEqual(self.visit(45, drain=True)[2], "entry restricted")
+        self.model.assert_not_called()
+        self.route.assert_called_once()
 
     def test_warmup_slots(self):
         now = self.open

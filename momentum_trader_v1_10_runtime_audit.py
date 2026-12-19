@@ -1794,7 +1794,8 @@ def nvdl_cycle(now, opened, close):
     from nvdl_orders import route
     from nvdl_runtime import tick
 
-    authorized = os.getenv("NVDL_LUNA_AUTHORIZED", "0") == "1"
+    drain = os.getenv("NVDL_DRAIN_ONLY", "0") != "0"
+    authorized = not drain and os.getenv("NVDL_LUNA_AUTHORIZED", "0") == "1"
     def classify(news, quant):
         from openai import OpenAI
         return assess(news, quant, authorized=authorized, model=os.getenv("OPENAI_MODEL"),
@@ -1823,7 +1824,7 @@ def nvdl_cycle(now, opened, close):
                     positions=all_positions(strict=True), entry_allowed=authorized, collect=collect,
                     limits=dict(stop=STOP_LOSS_PCT, take=TAKE_PROFIT_PCT,
                                 activation=TRAILING_STOP_ACTIVATION_PCT, trail=TRAILING_STOP_PCT),
-                    classify=classify, clock=utc_now, route=submit)
+                    classify=classify, clock=utc_now, route=submit, drain=drain)
 
 
 def main():
