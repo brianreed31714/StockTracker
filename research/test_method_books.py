@@ -85,12 +85,12 @@ class MethodBooks(unittest.TestCase):
         self.assertEqual(len(result["books"]),8)
         self.assertEqual(result["cash_benchmark"],1000)
         for m in METHODS[1:]:
-            self.assertEqual(result["books"][m]["closing"],1000)
+            self.assertEqual(result["books"][m]["last_observed_equity"],1000)
         b = result["books"]["momentum"]
         self.assertEqual(b["realized"],Decimal("4.795"))
         self.assertEqual(b["friction"],Decimal(".205"))
         self.assertEqual(b["spread_cost_vs_mid"],2)
-        self.assertEqual(b["closing"], Decimal("1004.795"))
+        self.assertEqual(b["last_observed_equity"], Decimal("1004.795"))
         self.assertEqual((b["wins"],b["closed"],b["exposure"]),(1,1,0))
         self.assertEqual(b["cumulative_return"], b["time_weighted_return"])
         self.assertGreater(b["observed_drawdown"],0)
@@ -99,9 +99,24 @@ class MethodBooks(unittest.TestCase):
         self.params["session_open"]=self.rows[2]["decision"]
         self.rows[2]["methods"]["momentum"]["targets"]=["SYN"]
         book=scorecard(**self.params)["books"]["momentum"]
-        self.assertEqual(book["opening"],Decimal("1009.9"))
+        self.assertEqual(book["reference_equity"],Decimal("1009.9"))
+        self.assertEqual(book["reference_at"],self.rows[1]["at"])
+        self.assertEqual(book["reference_kind"],"prior observation")
+        self.assertIsNone(book["session_return"])
         self.assertEqual(book["unrealized"],Decimal("4.9"))
         self.assertEqual(book["closed"],0)
+
+    def test_partial_day_does_not_claim_session_return(self):
+        book=scorecard(**self.params)["books"]["momentum"]
+        self.assertIsNone(book["reference_at"])
+        self.assertEqual(book["reference_kind"],"initial capital")
+        self.assertEqual(book["last_observed_at"],self.rows[-1]["at"])
+        self.assertIsNone(book["session_return"])
+        self.assertEqual(book["reference_return"],Decimal("0.004795"))
+        text=shadow_section("2026-12-18",**self.packet())
+        self.assertIn("Exchange-session return unavailable",text)
+        self.assertIn("Last observed equity",text)
+        self.assertNotIn("| Open | Close |",text)
 
     def test_no_synthetic_cash(self):
         del self.rows[1]["methods"]["zpta"]

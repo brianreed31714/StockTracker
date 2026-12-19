@@ -77,19 +77,24 @@ class Book:
         peak = initial
         max_dd = ZERO
         opening = initial
+        prior_mark = None
         for at, equity, exposure in self.path:
             if at < session:
                 opening = equity
+                prior_mark = at
             peak = max(peak,equity)
             max_dd = max(max_dd,(peak-equity)/peak)
         unrealized = exposure-sum((cost for _,cost in self.holdings.values()), ZERO)
         require(equity == initial+self.realized+unrealized, "equity bridge")
         # Without flows, linked time-weighted return telescopes to equity ratio.
-        return dict(opening=opening, closing=equity, cash=self.cash, exposure=exposure,
+        return dict(reference_equity=opening, last_observed_equity=equity,
+                    reference_at=prior_mark, last_observed_at=at,
+                    reference_kind="prior observation" if prior_mark else "initial capital",
+                    cash=self.cash, exposure=exposure,
                     realized=self.realized, unrealized=unrealized, friction=self.friction,
                     spread_cost_vs_mid=self.slippage, wins=self.wins, losses=self.losses,
                     breakeven=self.flat, closed=self.wins+self.losses+self.flat,
-                    session_return=equity/opening-1 if opening else None,
+                    session_return=None, reference_return=equity/opening-1 if opening else None,
                     cumulative_return=equity/initial-1, time_weighted_return=equity/initial-1,
                     cash_excess_return=equity/initial-1, observed_drawdown=max_dd,
                     confidence="descriptive only")
@@ -200,20 +205,24 @@ def shadow_section(day, *, inputs, versions, slots, schedule_digest, observation
         summary = scorecard(**inputs)
     except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError):
         return unavailable
+    first = summary["books"][METHODS[0]]
+    reference = first["reference_at"].isoformat() if first["reference_at"] else "initial capital"
     lines = [title,"",
              "Offline only. Each row has its own capital and is excluded from paper account totals.",
              f"Initial capital per book and flat cash benchmark: {summary['baseline']}. "
              f"Matched frames: {summary['observed']}/{summary['expected']}. "
              f"Last mark: {summary['last_observed'].isoformat()}.",
+             f"Reference: {reference}. Exchange-session return unavailable. "
+             "The change below runs from that reference to the last observation.",
              "One share per selected symbol. Longs marked at bid. "
              "Costs use the observed spread and a common per-side friction assumption. "
              "Drawdown uses observed marks only. Results are descriptive.",
-             "", "| Method | Open | Close | Realized | Unrealized | Session | Cumulative TWR vs cash | Drawdown | Exposure | Friction | Spread vs mid | W/L/Flat |",
+             "", "| Method | Reference equity | Last observed equity | Realized | Unrealized | Change from reference | Cumulative TWR vs cash | Drawdown | Exposure | Friction | Spread vs mid | W/L/Flat |",
              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for method,b in summary["books"].items():
-        daily = "N/A" if b["session_return"] is None else f"{b['session_return']:+.3%}"
-        lines.append(f"| {method} | {b['opening']:.2f} | {b['closing']:.2f} | "
-                     f"{b['realized']:+.2f} | {b['unrealized']:+.2f} | {daily} | "
+        change = "N/A" if b["reference_return"] is None else f"{b['reference_return']:+.3%}"
+        lines.append(f"| {method} | {b['reference_equity']:.2f} | {b['last_observed_equity']:.2f} | "
+                     f"{b['realized']:+.2f} | {b['unrealized']:+.2f} | {change} | "
                      f"{b['cash_excess_return']:+.3%} | {b['observed_drawdown']:.3%} | "
                      f"{b['exposure']:.2f} | {b['friction']:.4f} | {b['spread_cost_vs_mid']:.4f} | "
                      f"{b['wins']}/{b['losses']}/{b['breakeven']} |")
