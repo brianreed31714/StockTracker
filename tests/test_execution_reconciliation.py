@@ -2,7 +2,69 @@ from copy import deepcopy
 from sqlite3 import connect, IntegrityError
 import unittest
 
-from analysis.execution_reconciliation import reconcile, quantity_diagnostic
+from analysis.execution_reconciliation import reconcile, quantity_diagnostic, funnel_evidence
+
+
+class FunnelAudit(unittest.TestCase):
+    def setUp(self):
+        self.db = connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE decisions(ts,id);
+            CREATE TABLE decision_funnel(ts,event_id,symbol,side,raw_threshold_cross,
+                                         model_decision,final_disposition,gate_reason);
+            CREATE TABLE order_attempts(ts,attempt_id,decision_event_id,symbol,side,
+                                        attempted,accepted,gate_reason,alpaca_order_id);
+            CREATE TABLE orders(ts,alpaca_order_id,symbol,side);
+            CREATE TABLE fills(ts,alpaca_order_id,symbol,side);
+            CREATE TABLE realized(ts,id);
+            INSERT INTO decisions VALUES('2026-12-18','independent');
+            INSERT INTO decision_funnel VALUES
+             ('2026-12-18','a','SYN','BUY',1,'HOLD','AWAITING_CONFIRMATION','AWAITING_CONFIRMATION'),
+             ('2026-12-18','b','SYN','BUY',1,'BUY','ORDER_REJECTED','MAX_OPEN_POSITIONS'),
+             ('2026-12-18','c','ABC','SELL',0,'SELL','ORDER_SUBMITTED','ORDER_ACCEPTED');
+            INSERT INTO order_attempts VALUES
+             ('2026-12-18','1','b','SYN','BUY',0,0,'MAX_OPEN_POSITIONS',''),
+             ('2026-12-18','2','c','ABC','SELL',1,1,'ORDER_ACCEPTED','broker');
+            INSERT INTO orders VALUES('2026-12-18','broker','ABC','sell');
+            INSERT INTO fills SELECT * FROM orders;
+            INSERT INTO realized VALUES('2026-12-18',1);
+        """)
+
+    def audit(self):
+        self.db.commit()
+        self.db.execute("PRAGMA query_only=ON")
+        self.db.execute("BEGIN")
+        return funnel_evidence(self.db, "2026-12-18")
+
+    def test_no_fabricated_links(self):
+        result = self.audit()
+        self.assertEqual(result["raw_cross_observations"], 2)
+        self.assertEqual(result["pre_submit_block"], 1)
+        self.assertEqual(result["sell_accepted"], 1)
+        self.assertEqual(result["decision_id_matches"], 0)
+        self.assertIsNone(result["unique_episodes"])
+        self.assertEqual(result["attribution"], "BLOCKED")
+
+    def test_duplicate_attempt(self):
+        self.db.execute("INSERT INTO order_attempts SELECT * FROM order_attempts")
+        with self.assertRaisesRegex(ValueError,"duplicate attempt_id"):
+            self.audit()
+
+    def test_missing_terminal(self):
+        self.db.execute("DELETE FROM order_attempts WHERE attempt_id='1'")
+        with self.assertRaisesRegex(ValueError,"missing terminal"):
+            self.audit()
+
+    def test_mismatched_fill(self):
+        self.db.execute("UPDATE fills SET symbol='SYN'")
+        with self.assertRaisesRegex(ValueError,"order mismatch"):
+            self.audit()
+
+    def test_no_writable_session(self):
+        self.db.execute("BEGIN")
+        with self.assertRaisesRegex(ValueError,"read-only"):
+            funnel_evidence(self.db, "2026-12-18")
 
 
 class ExecutionAudit(unittest.TestCase):

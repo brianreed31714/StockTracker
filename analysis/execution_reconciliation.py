@@ -3,7 +3,7 @@
 Use a dedicated scratch SQLite connection. Only the caller can establish broker
 snapshot completeness and authenticate opening basis. No fee or ROI inference.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 import json
@@ -31,6 +31,71 @@ def timestamp(value):
     dt = datetime.fromisoformat(identity(value))
     require(dt.utcoffset() is not None, "naive time")
     return dt.astimezone(timezone.utc)
+
+
+def funnel_evidence(db, day):
+    """Read the v1.10 schema in a caller-owned, read-only snapshot.
+
+    IDs alone establish edges. A local pre-submit block can be labelled
+    ORDER_REJECTED by the producer. Never count it as a broker rejection.
+    """
+    require(db.in_transaction and db.execute("PRAGMA query_only").fetchone()[0],
+            "read-only snapshot required")
+    require(datetime.fromisoformat(day).date().isoformat() == day, "invalid day")
+
+    def records(table):
+        cursor = db.execute(f"SELECT * FROM {table} WHERE date(ts)=?", (day,))
+        fields = [d[0] for d in cursor.description]
+        return [dict(zip(fields, row)) for row in cursor]
+
+    def index(rows, key):
+        result = {identity(row[key]): row for row in rows}
+        require(len(result) == len(rows), "duplicate " + key)
+        return result
+
+    decisions = index(records("decisions"), "id")
+    events = index(records("decision_funnel"), "event_id")
+    attempts = records("order_attempts")
+    index(attempts, "attempt_id")
+    links = index(attempts, "decision_event_id")
+    orders = index(records("orders"), "alpaca_order_id")
+    fills = index(records("fills"), "alpaca_order_id")
+    realized = records("realized")
+    require(events and links.keys() <= events.keys(), "empty or orphaned funnel")
+    counts, accepted = Counter(), set()
+    for event_id, event in events.items():
+        side, symbol = event["side"], identity(event["symbol"])
+        raw, decision = event["raw_threshold_cross"], event["model_decision"]
+        require(side in ("BUY","SELL") and raw in (0,1), "invalid observation")
+        counts["raw_cross_observations"] += raw
+        counts["decision_id_matches"] += int(event_id in decisions)
+        if decision == "HOLD":
+            require(raw and event_id not in links and event["final_disposition"] == "AWAITING_CONFIRMATION",
+                    "invalid confirmation")
+            counts["awaiting"] += 1
+            continue
+        require(decision == side and event_id in links, "missing terminal attempt")
+        attempt = links[event_id]
+        require((symbol, side, event["gate_reason"]) ==
+                (attempt["symbol"], attempt["side"], attempt["gate_reason"]), "attempt mismatch")
+        submitted, ok, oid = attempt["attempted"], attempt["accepted"], attempt["alpaca_order_id"]
+        require(submitted in (0,1) and ok in (0,1) and ok <= submitted, "impossible attempt")
+        if not ok:
+            require(not oid, "unresolved broker identity")
+            counts["submission_unconfirmed" if submitted else "pre_submit_block"] += 1
+            continue
+        require(oid in orders and oid not in accepted and event["final_disposition"] == "ORDER_SUBMITTED",
+                "unlinked accepted order")
+        accepted.add(oid)
+        for row in [orders[oid]] + ([fills[oid]] if oid in fills else []):
+            require((row["symbol"], row["side"].upper()) == (symbol, side), "order mismatch")
+        counts[side.lower()+"_accepted"] += 1
+    require(accepted == set(orders) and fills.keys() <= accepted, "unexplained order or fill")
+    return dict(day=day, decisions=len(decisions), events=len(events), attempts=len(links),
+                filled_orders=len(fills), realized_rows=len(realized), **counts,
+                unique_episodes=None, attribution="BLOCKED",
+                gaps=["episode identity", "decision to funnel provenance", "method identity",
+                      "realized to execution identity", "dashboard decision linkage"])
 
 
 def quantity_chain(parts):
