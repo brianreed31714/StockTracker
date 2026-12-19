@@ -506,6 +506,9 @@ def get_recent_bars(symbol, minutes=90):
 
 def snapshot(symbol):
     bars = get_recent_bars(symbol)
+    return snapshot_from_bars(symbol, bars)
+
+def snapshot_from_bars(symbol, bars):
     if len(bars) < 21: raise RuntimeError(f"Not enough bars for {symbol}: {len(bars)}")
     closes = [float(x.close) for x in bars]; vols = [float(x.volume) for x in bars]
     price = closes[-1]; s20 = sma(closes,20)
