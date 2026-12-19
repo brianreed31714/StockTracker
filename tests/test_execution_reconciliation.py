@@ -30,12 +30,34 @@ class FunnelAudit(unittest.TestCase):
             INSERT INTO fills SELECT * FROM orders;
             INSERT INTO realized VALUES('2026-12-18',1);
         """)
+        for table in ("decisions","decision_funnel","order_attempts","orders","fills","realized"):
+            self.db.execute(f"UPDATE {table} SET ts='2026-12-18T14:30:00+00:00'")
+        self.bounds=dict(opened="2026-12-18T09:30:00-05:00",
+                         closed="2026-12-18T16:00:00-05:00", calendar_source="fixture")
+        self.db.commit()
 
     def audit(self):
         self.db.commit()
         self.db.execute("PRAGMA query_only=ON")
         self.db.execute("BEGIN")
-        return funnel_evidence(self.db, "2026-12-18")
+        return funnel_evidence(self.db, "2026-12-18", **self.bounds)
+
+    def test_offset_and_close_boundary(self):
+        self.db.execute("INSERT INTO decisions VALUES('2026-12-19T06:00:00+09:00','end')")
+        self.db.execute("INSERT INTO decisions VALUES('2026-12-18T21:00:00.000001Z','after')")
+        result=self.audit()
+        self.assertEqual(result["decisions"],2)
+        self.assertEqual(result["completeness"],"UNVERIFIED_OBSERVED_ROWS_ONLY")
+
+    def test_empty_session(self):
+        self.db.execute("DELETE FROM decisions")
+        with self.assertRaisesRegex(ValueError, "missing decision coverage"):
+            self.audit()
+
+    def test_naive_event(self):
+        self.db.execute("UPDATE decision_funnel SET ts='2026-12-18T14:31:00'")
+        with self.assertRaisesRegex(ValueError,"naive time"):
+            self.audit()
 
     def test_no_fabricated_links(self):
         result = self.audit()
@@ -64,7 +86,7 @@ class FunnelAudit(unittest.TestCase):
     def test_no_writable_session(self):
         self.db.execute("BEGIN")
         with self.assertRaisesRegex(ValueError,"read-only"):
-            funnel_evidence(self.db, "2026-12-18")
+            funnel_evidence(self.db, "2026-12-18", **self.bounds)
 
 
 class ExecutionAudit(unittest.TestCase):

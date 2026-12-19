@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 import json
 import sqlite3
+from zoneinfo import ZoneInfo
 
 
 def require(ok, reason):
@@ -33,7 +34,7 @@ def timestamp(value):
     return dt.astimezone(timezone.utc)
 
 
-def funnel_evidence(db, day):
+def funnel_evidence(db, day, *, opened, closed, calendar_source):
     """Read the v1.10 schema in a caller-owned, read-only snapshot.
 
     IDs alone establish edges. A local pre-submit block can be labelled
@@ -42,11 +43,23 @@ def funnel_evidence(db, day):
     require(db.in_transaction and db.execute("PRAGMA query_only").fetchone()[0],
             "read-only snapshot required")
     require(datetime.fromisoformat(day).date().isoformat() == day, "invalid day")
+    start, end = timestamp(opened), timestamp(closed)
+    exchange = ZoneInfo("America/New_York")
+    require(start < end and all(t.astimezone(exchange).date().isoformat() == day
+                                for t in (start, end)), "invalid exchange session")
+    identity(calendar_source)
 
     def records(table):
-        cursor = db.execute(f"SELECT * FROM {table} WHERE date(ts)=?", (day,))
+        # Exclude unrelated dates before parsing, without SQLite's UTC date
+        # conversion. Include adjacent local dates for offset-bearing receipts.
+        from datetime import timedelta
+        bounds = [(start.date()-timedelta(days=1)).isoformat(),
+                  (end.date()+timedelta(days=1)).isoformat()]
+        cursor = db.execute(f"SELECT * FROM {table} WHERE substr(ts,1,10) BETWEEN ? AND ? "
+                            "OR ts IS NULL OR julianday(ts) IS NULL", bounds)
         fields = [d[0] for d in cursor.description]
-        return [dict(zip(fields, row)) for row in cursor]
+        return [dict(zip(fields, row)) for row in cursor
+                if start <= timestamp(row[fields.index("ts")]) <= end]
 
     def index(rows, key):
         result = {identity(row[key]): row for row in rows}
@@ -61,6 +74,7 @@ def funnel_evidence(db, day):
     orders = index(records("orders"), "alpaca_order_id")
     fills = index(records("fills"), "alpaca_order_id")
     realized = records("realized")
+    require(decisions, "missing decision coverage")
     require(events and links.keys() <= events.keys(), "empty or orphaned funnel")
     counts, accepted = Counter(), set()
     for event_id, event in events.items():
@@ -91,7 +105,10 @@ def funnel_evidence(db, day):
             require((row["symbol"], row["side"].upper()) == (symbol, side), "order mismatch")
         counts[side.lower()+"_accepted"] += 1
     require(accepted == set(orders) and fills.keys() <= accepted, "unexplained order or fill")
-    return dict(day=day, decisions=len(decisions), events=len(events), attempts=len(links),
+    return dict(day=day, timezone=exchange.key, calendar_source=calendar_source,
+                opened_utc=start.isoformat(), closed_utc=end.isoformat(),
+                completeness="UNVERIFIED_OBSERVED_ROWS_ONLY",
+                decisions=len(decisions), events=len(events), attempts=len(links),
                 filled_orders=len(fills), realized_rows=len(realized), **counts,
                 unique_episodes=None, attribution="BLOCKED",
                 gaps=["episode identity", "decision to funnel provenance", "method identity",
