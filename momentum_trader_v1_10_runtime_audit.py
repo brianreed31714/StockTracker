@@ -1779,26 +1779,40 @@ def write_runtime_audit():
 
 def nvdl_cycle(now, opened, close):
     from contextlib import closing
-    from nvdl_inputs import collect_inputs, latest_quote
+    from nvdl_inputs import assess, collect_inputs, latest_quote
+    from nvdl_orders import route
     from nvdl_runtime import tick
 
-    def unavailable(*args):
-        raise PermissionError("NVDA inference allocation unverified")
-
-    def blocked(side, reason, at):
-        log.warning("NVDL route inactive: %s %s", side, reason)
+    authorized = os.getenv("NVDL_LUNA_AUTHORIZED", "0") == "1"
+    def classify(news, quant):
+        from openai import OpenAI
+        return assess(news, quant, authorized=authorized, model=os.getenv("OPENAI_MODEL"),
+                      client_factory=OpenAI)
 
     with closing(db_connect()) as db:
+        def submit(side, reason, at):
+            if side == "BUY" and not authorized:
+                return
+            outcome = route(db, client=trading, paper=PAPER_ONLY, action=side, reason=reason,
+                            opened=opened, close=close, clock=utc_now,
+                            quote=lambda: latest_quote(data_client, ALPACA_DATA_FEED),
+                            limits=dict(positions=MAX_OPEN_POSITIONS, trade=MAX_TRADE_DOLLARS,
+                                        exposure=MAX_TOTAL_EXPOSURE, trades=MAX_TRADES_PER_DAY,
+                                        loss=MAX_DAILY_REALIZED_LOSS),
+                            trades=trades_today, realized=realized_today,
+                            record=lambda row: append_csv(daily_paths()["trades"], row))
+            log.info("NVDL %s %s", side, outcome)
+
         def collect():
             return collect_inputs(db, get=requests.get, bars=get_recent_bars,
                                   snapshot=snapshot_from_bars, score=technical_score,
                                   quote=lambda: latest_quote(data_client, ALPACA_DATA_FEED),
                                   opened=opened, clock=utc_now)
         return tick(db, now=now, opened=opened, close=close, paper=PAPER_ONLY,
-                    positions=all_positions(), entry_allowed=False, collect=collect,
+                    positions=all_positions(), entry_allowed=authorized, collect=collect,
                     limits=dict(stop=STOP_LOSS_PCT, take=TAKE_PROFIT_PCT,
                                 activation=TRAILING_STOP_ACTIVATION_PCT, trail=TRAILING_STOP_PCT),
-                    classify=unavailable, clock=utc_now, route=blocked)
+                    classify=classify, clock=utc_now, route=submit)
 
 
 def main():

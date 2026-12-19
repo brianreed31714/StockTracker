@@ -1,0 +1,81 @@
+from datetime import datetime, timedelta, timezone
+import sqlite3
+from types import SimpleNamespace as Row
+from unittest import TestCase
+from unittest.mock import Mock
+
+from alpaca.common.enums import BaseURL
+from nvdl_orders import route
+
+
+class PaperOrders(TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.execute("CREATE TABLE orders(id,ts,symbol,side,qty,price,notional,reason,alpaca_order_id)")
+        self.now = datetime(2026, 12, 21, 16, tzinfo=timezone.utc)
+        self.close = self.now + timedelta(hours=5)
+        self.client = c = Mock(_sandbox=True, _base_url=BaseURL.TRADING_PAPER)
+        c.get_orders.return_value = []
+        c.get_all_positions.return_value = []
+        c.get_clock.return_value = Row(is_open=True, next_close=self.close)
+        c.get_account.return_value = Row(cash="5000", trading_blocked=False, account_blocked=False)
+        c.submit_order.return_value = Row(id="paper-id")
+        self.quote = dict(symbol="NVDL", ask=50, bid=49.99, ask_size=30, timestamp=self.now)
+        self.limits = dict(positions=4, exposure=10000, trade=2500, trades=12, loss=300)
+
+    def send(self, **change):
+        params = dict(client=self.client, paper=True, action="BUY", reason="fixture",
+                      opened=self.now-timedelta(minutes=90), close=self.close, clock=lambda: self.now,
+                      quote=lambda: self.quote, limits=self.limits, trades=lambda: 0,
+                      realized=lambda: 0, record=Mock())
+        return route(self.db, **{**params, **change})
+
+    def test_endpoint(self):
+        self.assertEqual(self.send(paper=False), "route denied")
+        self.client._base_url = BaseURL.TRADING_LIVE
+        self.assertEqual(self.send(), "route denied")
+        self.client.submit_order.assert_not_called()
+
+    def test_exposure_cash_and_limits(self):
+        self.assertEqual(self.send(trades=lambda: 11), "daily limit")
+        self.assertEqual(self.send(realized=lambda: -300), "daily limit")
+        self.client.get_all_positions.return_value = [Row(symbol="NVDA", market_value="9990")]
+        self.assertEqual(self.send(), "insufficient size")
+        self.client.get_all_positions.return_value = []
+        self.client.get_account.return_value.cash = "40"
+        self.assertEqual(self.send(), "insufficient size")
+        self.client.submit_order.assert_not_called()
+
+    def test_partial_fill_exit(self):
+        self.assertEqual(self.send(), "submitted")
+        buy = self.client.submit_order.call_args.kwargs["order_data"]
+        self.assertEqual((buy.symbol, buy.qty, buy.limit_price), ("NVDL", 9, 50.03))
+        self.assertEqual(self.send(), "already claimed")
+        self.client.get_all_positions.return_value = [Row(symbol="NVDL", qty="2", qty_available="2",
+                                                          current_price=49)]
+        self.assertEqual(self.send(action="SELL"), "unverified quantity")
+        fill = Row(filled_qty="2", client_order_id=buy.client_order_id, side="buy")
+        self.client.get_orders.side_effect = [[], [fill]]
+        self.assertEqual(self.send(action="SELL"), "submitted")
+        sell = self.client.submit_order.call_args.kwargs["order_data"]
+        self.assertEqual((sell.symbol, sell.qty, sell.side), ("NVDL", 2, "sell"))
+        self.assertEqual(self.db.execute("select count(*) from orders").fetchone()[0], 2)
+
+    def test_timeout_not_replayed(self):
+        self.client.submit_order.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.send()
+        self.assertEqual(self.send(), "already claimed")
+        self.client.submit_order.assert_called_once()
+
+    def test_pending_stale_and_closed(self):
+        self.client.get_orders.return_value = [Row(symbol="NVDL")]
+        self.assertEqual(self.send(), "pending order")
+        self.client.get_orders.return_value = []
+        self.quote["timestamp"] -= timedelta(seconds=6)
+        self.assertEqual(self.send(), "invalid quote")
+        self.quote["timestamp"] = self.now
+        self.client.get_clock.return_value.is_open = False
+        self.assertEqual(self.send(), "session or quote changed")
+        self.client.submit_order.assert_not_called()
