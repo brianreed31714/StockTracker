@@ -4,6 +4,8 @@
   "daily_review_last_task_result": 0,
   "daily_review_task_state": "Ready",
   "daily_review_task_status": "TASK_NAME_OBSERVED",
+  "disk_code_sha256": "7f6752e0798ff16e7fec436748a0740649d228ebb7f0ca3295a6a5bf8140814e",
+  "disk_dependencies_sha256": "e486b49b09c467de0160f244ba49cc757ceac371aea39cec3424b704f644e3b2",
   "eod_notification_receipt": {
     "device_delivery_verified": false,
     "observed_at_utc": "2026-12-18T21:36:46.336456+00:00",
@@ -17,12 +19,12 @@
   "git_head": "b955834e843c07ea44dfa5f5008d0b1d668356d0",
   "in_memory_trader_digest_verified": false,
   "loaded_dependencies_verified": false,
-  "observed_at_utc": "2026-12-19T08:14:26.879127+00:00",
+  "observed_at_utc": "2026-12-19T08:15:42.961379+00:00",
   "post_sync_eod_verified": false,
-  "process_identity_observed": false,
+  "process_identity_observed": true,
   "processes_stable": false,
   "project": "StockTracker",
   "schema": "stocktracker_windows_attestation_v1",
   "source_code_synced": true,
-  "state": "CODE_SYNCED_RUNTIME_UNVERIFIED"
+  "state": "CODE_SYNCED_PROCESS_OBSERVED"
 }
