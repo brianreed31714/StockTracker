@@ -1429,13 +1429,16 @@ def get_position(symbol):
         return {"symbol":symbol,"qty":float(p.qty),"avg_entry_price":float(p.avg_entry_price),"market_value":abs(float(p.market_value)),"unrealized_pl":float(p.unrealized_pl),"current_price":float(p.current_price)}
     except APIError: return None
 
-def all_positions():
+def all_positions(strict=False):
     out={}
     try:
         for p in trading.get_all_positions():
             if p.symbol in PORTFOLIO_SYMBOLS:
                 out[p.symbol]={"symbol":p.symbol,"qty":float(p.qty),"avg_entry_price":float(p.avg_entry_price),"market_value":abs(float(p.market_value)),"unrealized_pl":float(p.unrealized_pl),"current_price":float(p.current_price)}
-    except Exception: log.exception("Position fetch failed")
+    except Exception:
+        if strict:
+            raise
+        log.exception("Position fetch failed")
     return out
 
 def trades_today():
@@ -1617,6 +1620,14 @@ def decide(symbol,score,position,price):
     return "HOLD",f"no position; score {score:.1f}; buy confirm {buy_counts[symbol]}/{BUY_CONFIRMATIONS}"
 
 def place_buy(symbol,price,reason,positions):
+    if NVDL_ENABLED:
+        from nvdl_orders import exposure_confirmed
+        try:
+            with db_connect() as db:
+                if not exposure_confirmed(db, trading, positions, utc_now().date().isoformat()):
+                    return False,"NVDL exposure pending"
+        except Exception:
+            return False,"NVDL exposure unavailable"
     if len(positions)>=MAX_OPEN_POSITIONS: return False,"max open positions"
     exposure=sum(p["market_value"] for p in positions.values())
     room=max(0,MAX_TOTAL_EXPOSURE-exposure); notional=min(MAX_TRADE_DOLLARS,room)
@@ -1809,7 +1820,7 @@ def nvdl_cycle(now, opened, close):
                                   quote=lambda: latest_quote(data_client, ALPACA_DATA_FEED),
                                   opened=opened, clock=utc_now)
         return tick(db, now=now, opened=opened, close=close, paper=PAPER_ONLY,
-                    positions=all_positions(), entry_allowed=authorized, collect=collect,
+                    positions=all_positions(strict=True), entry_allowed=authorized, collect=collect,
                     limits=dict(stop=STOP_LOSS_PCT, take=TAKE_PROFIT_PCT,
                                 activation=TRAILING_STOP_ACTIVATION_PCT, trail=TRAILING_STOP_PCT),
                     classify=classify, clock=utc_now, route=submit)

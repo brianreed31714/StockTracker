@@ -4,6 +4,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from nvdl_runtime import tick, wake_target
+from nvdl_eod import summarize, lines
 
 
 class RuntimeTests(TestCase):
@@ -41,6 +42,26 @@ class RuntimeTests(TestCase):
         self.visit(31, 97)
         self.assertEqual(self.route.call_args.args[:2], ("SELL", "hard stop"))
         self.collect.assert_not_called()
+
+    def test_dated_report(self):
+        self.visit(0)
+        self.db.executescript("""
+            CREATE TABLE fills(alpaca_order_id,side,qty,price,ts,symbol);
+            CREATE TABLE nvdl_routes(order_id,ts);
+            INSERT INTO fills VALUES ('x','buy',1,100,'2026-12-21T14:40','NVDA'),
+                ('a','buy',3,50,'2026-12-21T14:42','NVDL'),
+                ('b','sell',3,51,'2026-12-21T14:44','NVDL');
+            INSERT INTO nvdl_routes VALUES ('a','2026-12-21T14:42'),('b','2026-12-21T14:44');
+        """)
+        def read():
+            return summarize(self.db, "2026-12-21", "2026-12-22")
+        self.assertIsNone(read()["gross_realized"])
+        self.visit(15)
+        result = read()
+        self.assertEqual(result["gross_realized"], 3)
+        self.assertEqual(result["gaps"], {"quant": 2})
+        self.assertIn("B/S: 1/1", " ".join(lines(result)))
+        self.assertEqual(summarize(self.db, "2026-12-22", "2026-12-23")["status"], "no dated marks")
 
     def test_high_water(self):
         self.visit(31, 103)

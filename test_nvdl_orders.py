@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from alpaca.common.enums import BaseURL
-from nvdl_orders import route
+from nvdl_orders import route, exposure_confirmed
 
 
 class PaperOrders(TestCase):
@@ -68,6 +68,18 @@ class PaperOrders(TestCase):
             self.send()
         self.assertEqual(self.send(), "already claimed")
         self.client.submit_order.assert_called_once()
+        self.assertFalse(exposure_confirmed(self.db, self.client, {}, "2026-12-21"))
+
+    def test_pending_capital(self):
+        self.send()
+        order = Row(symbol="NVDL", status="partially_filled", filled_qty="3")
+        self.client.get_order_by_id.return_value = order
+        def check(pos):
+            return exposure_confirmed(self.db, self.client, pos, "2026-12-21")
+        self.assertFalse(check({"NVDL": {"qty": 3}}))
+        order.status = "canceled"
+        self.assertFalse(check({}))
+        self.assertTrue(check({"NVDL": {"qty": 3}}))
 
     def test_pending_stale_and_closed(self):
         self.client.get_orders.return_value = [Row(symbol="NVDL")]

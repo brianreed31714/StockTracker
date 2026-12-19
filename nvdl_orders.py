@@ -8,6 +8,22 @@ from alpaca.trading.requests import GetOrdersRequest, LimitOrderRequest, MarketO
 from nvdl_catalyst import EXECUTION, STRATEGY, fresh, number
 
 
+def exposure_confirmed(db, client, positions, day):
+    """Do not reuse capital while a sleeve order is unresolved."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nvdl_routes'").fetchone():
+        return True
+    net = Decimal(0)
+    for order_id, side in db.execute("SELECT order_id,side FROM nvdl_routes WHERE substr(ts,1,10)=?", (day,)):
+        if not order_id:
+            return False
+        order = client.get_order_by_id(order_id)
+        if order.symbol != EXECUTION or order.status not in ("filled", "canceled", "expired", "rejected"):
+            return False
+        filled = Decimal(str(order.filled_qty or 0))
+        net += filled if side == "BUY" else -filled
+    return net >= 0 and net == Decimal(str(positions.get(EXECUTION, {}).get("qty", 0)))
+
+
 def route(db, *, client, paper, action, reason, opened, close, clock, quote,
           limits, trades, realized, record):
     if (paper is not True or getattr(client, "_sandbox", None) is not True

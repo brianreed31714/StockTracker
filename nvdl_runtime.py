@@ -36,6 +36,11 @@ def tick(db, *, now, opened, close, paper, positions, limits, entry_allowed,
         return
     pos = positions.get(EXECUTION)
     reason = None
+    with db:
+        db.execute("""CREATE TABLE IF NOT EXISTS nvdl_marks(
+            ts TEXT PRIMARY KEY, qty REAL, unrealized REAL)""")
+        db.execute("INSERT OR IGNORE INTO nvdl_marks VALUES (?,?,?)",
+                   (now.isoformat(), pos["qty"] if pos else 0, pos.get("unrealized_pl") if pos else 0))
     if pos:
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS nvdl_peak(day TEXT PRIMARY KEY, high REAL)")
