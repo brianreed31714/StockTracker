@@ -4,8 +4,8 @@
   "daily_review_last_task_result": 0,
   "daily_review_task_state": "Ready",
   "daily_review_task_status": "TASK_NAME_OBSERVED",
-  "disk_code_sha256": "15d44475b7bbf0b6afec1f9d256a8fe148cddb2f76d97b34a7551a43cfd0b49b",
-  "disk_dependencies_sha256": "bde3974e9065e26881b3f01d4b721ae2cf7e550456390e1fc066eac61019f81f",
+  "disk_code_sha256": "7f6752e0798ff16e7fec436748a0740649d228ebb7f0ca3295a6a5bf8140814e",
+  "disk_dependencies_sha256": "e486b49b09c467de0160f244ba49cc757ceac371aea39cec3424b704f644e3b2",
   "eod_notification_receipt": {
     "device_delivery_verified": false,
     "observed_at_utc": "2026-12-18T21:36:46.336456+00:00",
@@ -16,15 +16,15 @@
     "source_commit": "5ef19303ef53f4c24c9da8f59823060de4319703",
     "summary_blob_sha": "2234c5b841f5a4e1523c8167c381d9f179392841"
   },
-  "git_head": "5ef19303ef53f4c24c9da8f59823060de4319703",
+  "git_head": "b955834e843c07ea44dfa5f5008d0b1d668356d0",
   "in_memory_trader_digest_verified": false,
   "loaded_dependencies_verified": false,
-  "observed_at_utc": "2026-12-19T07:45:13.109960+00:00",
+  "observed_at_utc": "2026-12-19T08:11:59.942810+00:00",
   "post_sync_eod_verified": false,
   "process_identity_observed": true,
-  "processes_stable": true,
+  "processes_stable": false,
   "project": "StockTracker",
   "schema": "stocktracker_windows_attestation_v1",
   "source_code_synced": true,
-  "state": "HOST_PROCESSES_STABLE_SOURCE_ONLY"
+  "state": "CODE_SYNCED_PROCESS_OBSERVED"
 }
