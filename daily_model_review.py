@@ -134,7 +134,7 @@ Published supporting-log coverage and integrity (always inspect this block):
 {json.dumps(supporting, indent=2)[:16000]}
 
 Same-day sanitized evidence:
-{json.dumps(metrics, indent=2)[:60000]}
+{json.dumps({k:v for k,v in metrics.items() if k != "nvdl_news_quant"}, indent=2)[:60000]}
 
 Return the required JSON only."""
 
@@ -262,6 +262,9 @@ def performance_markdown(metrics, review):
         f"- {len(review.get('proposals') or [])} proposal(s) drafted for human review.",
         "",
     ]
+    if metrics.get("nvdl_news_quant"):
+        from nvdl_eod import lines as sleeve_lines
+        lines.extend(sleeve_lines(metrics["nvdl_news_quant"]))
     return "\n".join(lines)
 
 def send_push(date_text, review, metrics=None):
@@ -434,6 +437,9 @@ def main():
             ]
     else:
         md.append("No proposals drafted.")
+    if metrics.get("nvdl_news_quant"):
+        from nvdl_eod import lines as sleeve_lines
+        md.extend(sleeve_lines(metrics["nvdl_news_quant"]))
     (out_dir / "daily_model_review.md").write_text("\n".join(md), encoding="utf-8")
 
     PERF_DIR.mkdir(parents=True, exist_ok=True)

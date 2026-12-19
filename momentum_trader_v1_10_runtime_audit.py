@@ -60,10 +60,14 @@ apply_repository_eod_policy()
 
 # ---------------- Configuration ----------------
 PAPER_ONLY = True
+NVDL_ENABLED = os.getenv("NVDL_PAPER_ENABLED", "0") == "1" and PAPER_ONLY is True
 TRADE_SYMBOLS = [s.strip().upper() for s in os.getenv(
     "TRADE_SYMBOLS", "XOM,WMT,AMZN,AAPL,NVDA,TSLA,NBIS,SPY,QQQ,GLD"
 ).split(",") if s.strip()]
 CONTEXT_SYMBOLS = ["SPY", "QQQ", "GLD", "USO"]
+if NVDL_ENABLED and "NVDL" in TRADE_SYMBOLS:
+    raise ValueError("NVDL cannot be shared with the generic momentum strategy")
+PORTFOLIO_SYMBOLS = TRADE_SYMBOLS + (["NVDL"] if NVDL_ENABLED else [])
 SHADOW_FINANCIAL_SYMBOLS = ["XLF", "FAS", "FAZ"]
 VIX_FALLBACK_SYMBOL = os.getenv("VIX_FALLBACK_SYMBOL", "VIXY")
 
@@ -506,6 +510,9 @@ def get_recent_bars(symbol, minutes=90):
 
 def snapshot(symbol):
     bars = get_recent_bars(symbol)
+    return snapshot_from_bars(symbol, bars)
+
+def snapshot_from_bars(symbol, bars):
     if len(bars) < 21: raise RuntimeError(f"Not enough bars for {symbol}: {len(bars)}")
     closes = [float(x.close) for x in bars]; vols = [float(x.volume) for x in bars]
     price = closes[-1]; s20 = sma(closes,20)
@@ -1422,13 +1429,16 @@ def get_position(symbol):
         return {"symbol":symbol,"qty":float(p.qty),"avg_entry_price":float(p.avg_entry_price),"market_value":abs(float(p.market_value)),"unrealized_pl":float(p.unrealized_pl),"current_price":float(p.current_price)}
     except APIError: return None
 
-def all_positions():
+def all_positions(strict=False):
     out={}
     try:
         for p in trading.get_all_positions():
-            if p.symbol in TRADE_SYMBOLS:
+            if p.symbol in PORTFOLIO_SYMBOLS:
                 out[p.symbol]={"symbol":p.symbol,"qty":float(p.qty),"avg_entry_price":float(p.avg_entry_price),"market_value":abs(float(p.market_value)),"unrealized_pl":float(p.unrealized_pl),"current_price":float(p.current_price)}
-    except Exception: log.exception("Position fetch failed")
+    except Exception:
+        if strict:
+            raise
+        log.exception("Position fetch failed")
     return out
 
 def trades_today():
@@ -1562,13 +1572,13 @@ def maybe_send_stock_eod_report():
 def sync_fills():
     """Long-only FIFO-ish ledger per symbol from Alpaca closed orders."""
     try:
-        req=GetOrdersRequest(status="closed",symbols=TRADE_SYMBOLS,limit=500)
+        req=GetOrdersRequest(status="closed",symbols=PORTFOLIO_SYMBOLS,limit=500)
         orders=list(trading.get_orders(filter=req))
     except Exception: return
     fills=[]
     for o in orders:
         fq=float(getattr(o,"filled_qty",0) or 0); fp=float(getattr(o,"filled_avg_price",0) or 0); ft=getattr(o,"filled_at",None)
-        if fq>0 and fp>0 and ft and str(getattr(o,"symbol","")) in TRADE_SYMBOLS:
+        if fq>0 and fp>0 and ft and str(getattr(o,"symbol","")) in PORTFOLIO_SYMBOLS:
             side=str(o.side).lower().split(".")[-1]; fills.append((ft,str(o.id),o.symbol,side,fq,fp))
     fills.sort(key=lambda x:x[0])
     with db_connect() as c:
@@ -1610,6 +1620,14 @@ def decide(symbol,score,position,price):
     return "HOLD",f"no position; score {score:.1f}; buy confirm {buy_counts[symbol]}/{BUY_CONFIRMATIONS}"
 
 def place_buy(symbol,price,reason,positions):
+    if NVDL_ENABLED:
+        from nvdl_orders import exposure_confirmed
+        try:
+            with db_connect() as db:
+                if not exposure_confirmed(db, trading, positions, utc_now().date().isoformat()):
+                    return False,"NVDL exposure pending"
+        except Exception:
+            return False,"NVDL exposure unavailable"
     if len(positions)>=MAX_OPEN_POSITIONS: return False,"max open positions"
     exposure=sum(p["market_value"] for p in positions.values())
     room=max(0,MAX_TOTAL_EXPOSURE-exposure); notional=min(MAX_TRADE_DOLLARS,room)
@@ -1770,6 +1788,45 @@ def write_runtime_audit():
         log.error("NBIS absent from runtime TRADE_SYMBOLS; inspect local .env overrides")
 
 
+def nvdl_cycle(now, opened, close):
+    from contextlib import closing
+    from nvdl_inputs import assess, collect_inputs, latest_quote
+    from nvdl_orders import route
+    from nvdl_runtime import tick
+
+    drain = os.getenv("NVDL_DRAIN_ONLY", "0") != "0"
+    authorized = not drain and os.getenv("NVDL_LUNA_AUTHORIZED", "0") == "1"
+    def classify(news, quant):
+        from openai import OpenAI
+        return assess(news, quant, authorized=authorized, model=os.getenv("OPENAI_MODEL"),
+                      client_factory=OpenAI)
+
+    with closing(db_connect()) as db:
+        def submit(side, reason, at):
+            if side == "BUY" and not authorized:
+                return
+            outcome = route(db, client=trading, paper=PAPER_ONLY, action=side, reason=reason,
+                            opened=opened, close=close, clock=utc_now,
+                            quote=lambda: latest_quote(data_client, ALPACA_DATA_FEED),
+                            limits=dict(positions=MAX_OPEN_POSITIONS, trade=MAX_TRADE_DOLLARS,
+                                        exposure=MAX_TOTAL_EXPOSURE, trades=MAX_TRADES_PER_DAY,
+                                        loss=MAX_DAILY_REALIZED_LOSS),
+                            trades=trades_today, realized=realized_today,
+                            record=lambda row: append_csv(daily_paths()["trades"], row))
+            log.info("NVDL %s %s", side, outcome)
+
+        def collect():
+            return collect_inputs(db, get=requests.get, bars=get_recent_bars,
+                                  snapshot=snapshot_from_bars, score=technical_score,
+                                  quote=lambda: latest_quote(data_client, ALPACA_DATA_FEED),
+                                  opened=opened, clock=utc_now)
+        return tick(db, now=now, opened=opened, close=close, paper=PAPER_ONLY,
+                    positions=all_positions(strict=True), entry_allowed=authorized, collect=collect,
+                    limits=dict(stop=STOP_LOSS_PCT, take=TAKE_PROFIT_PCT,
+                                activation=TRAILING_STOP_ACTIVATION_PCT, trail=TRAILING_STOP_PCT),
+                    classify=classify, clock=utc_now, route=submit, drain=drain)
+
+
 def main():
     write_runtime_audit()
     init_db(); acct=trading.get_account()
@@ -1800,8 +1857,18 @@ def main():
                     load_latest_premarket_context(session_date)
 
                 warmup = market_warmup_remaining_minutes()
+                if NVDL_ENABLED:
+                    opened = now.astimezone(MARKET_TZ).replace(hour=9, minute=30, second=0,
+                                                               microsecond=0).astimezone(timezone.utc)
+                    try:
+                        nvdl_cycle(now, opened, _aware_utc(clock.next_close))
+                    except Exception:
+                        log.exception("NVDL evaluation failed")
                 if warmup > 0:
                     target = now + timedelta(minutes=warmup)
+                    if NVDL_ENABLED:
+                        from nvdl_runtime import wake_target
+                        target = wake_target(now, opened, target)
                     sleep_until(target, f"MARKET OPEN WARMUP ({warmup:.0f}m remaining)")
                     continue
 

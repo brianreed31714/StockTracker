@@ -121,6 +121,14 @@
       "source_files": [
         "momentum_trader_v1_9_zpta_shadow.py",
         "momentum_trader_v1_10_runtime_audit.py",
+        "nvdl_catalyst.py",
+        "nvdl_inputs.py",
+        "nvdl_orders.py",
+        "nvdl_runtime.py",
+        "test_nvdl_catalyst.py",
+        "test_nvdl_inputs.py",
+        "test_nvdl_orders.py",
+        "test_nvdl_runtime.py",
         "test_eod_report_policy.py",
         "post_close_review_policy.py"
       ],
@@ -168,6 +176,7 @@
         "run_daily_model_review.bat",
         "daily_model_review.py",
         "build_daily_review_bundle.py",
+        "nvdl_eod.py",
         "publish_supporting_evidence.py",
         "post_close_review_guard.py",
         "post_close_review_policy.py",

@@ -339,6 +339,7 @@ def build(date_text: str):
     zpta_predictions = []
     zpta_trades = []
     db_error = None
+    nvdl = None
     if DB_PATH.exists():
         try:
             conn = sqlite3.connect(DB_PATH)
@@ -369,6 +370,12 @@ def build(date_text: str):
                 zpta_predictions = rows(conn, "SELECT * FROM zpta_predictions WHERE created_ts>=? AND created_ts<? ORDER BY created_ts", (start_utc, end_utc))
             if table_exists(conn, "zpta_shadow_trades"):
                 zpta_trades = rows(conn, "SELECT * FROM zpta_shadow_trades WHERE entry_ts>=? AND entry_ts<? ORDER BY entry_ts", (start_utc, end_utc))
+            if table_exists(conn, "nvdl_decisions"):
+                try:
+                    from nvdl_eod import summarize
+                    nvdl = summarize(conn, start_utc, end_utc)
+                except Exception:
+                    nvdl = {"status": "evidence unavailable"}
             conn.close()
         except Exception as exc:
             db_error = str(exc)
@@ -509,6 +516,8 @@ def build(date_text: str):
         },
     }
 
+    if nvdl is not None:
+        metrics["nvdl_news_quant"] = nvdl
     out_dir = DAILY_DIR / date_text
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "performance_input.json"
