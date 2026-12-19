@@ -32,7 +32,7 @@ class CatalystTest(unittest.TestCase):
         args = self.args.copy()
         args.pop("seen")
         values = tuple(args.pop(k) for k in ("news", "quant", "quote"))
-        args.update(collect=lambda: values, clock=lambda: self.args["now"])
+        args.update(collect=lambda: (*values, {}), clock=lambda: self.args["now"])
         return evaluate_slot(self.db, **{**args, **changes})
 
     def test_calendar_boundaries(self):

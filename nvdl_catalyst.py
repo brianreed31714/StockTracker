@@ -80,9 +80,9 @@ def evaluate_slot(db, *, now, opened, close, paper, collect, classify, clock,
         return assessment
 
     try:
-        news, quant, quote = collect()
+        news, quant, quote, gaps = collect()
         at = clock()
-        inputs = _encode(dict(news=news, quant=quant, quote=quote, as_of=at,
+        inputs = _encode(dict(news=news, quant=quant, quote=quote, gaps=gaps, as_of=at,
                               held=held, entry_allowed=entry_allowed, risk_exit=risk_exit))
         if at < now or due_slot(at, opened, close) != slot:
             action, reason = "HOLD", "collection outside slot"
