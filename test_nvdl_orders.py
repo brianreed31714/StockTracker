@@ -55,7 +55,8 @@ class PaperOrders(TestCase):
         self.client.get_all_positions.return_value = [Row(symbol="NVDL", qty="2", qty_available="2",
                                                           current_price=49)]
         self.assertEqual(self.send(action="SELL"), "unverified quantity")
-        fill = Row(id="paper-id", filled_qty="2", client_order_id=buy.client_order_id, side="buy")
+        fill = Row(id="paper-id", filled_qty="2", client_order_id=buy.client_order_id, side="buy",
+                   symbol="NVDL", status="canceled")
         self.client.get_orders.side_effect = [[], [fill]]
         self.assertEqual(self.send(action="SELL"), "submitted")
         sell = self.client.submit_order.call_args.kwargs["order_data"]
@@ -88,7 +89,8 @@ class PaperOrders(TestCase):
 
     def test_pending_capital(self):
         self.send()
-        order = Row(symbol="NVDL", status="partially_filled", filled_qty="3")
+        order = Row(symbol="NVDL", status="partially_filled", filled_qty="3", id="paper-id",
+                    client_order_id="nvdl1-2026-12-21-buy", side="buy")
         self.client.get_order_by_id.return_value = order
         def check(pos):
             return exposure_confirmed(self.db, self.client, pos, "2026-12-21")
@@ -96,6 +98,49 @@ class PaperOrders(TestCase):
         order.status = "canceled"
         self.assertFalse(check({}))
         self.assertTrue(check({"NVDL": {"qty": 3}}))
+
+    def test_carried_partial_exit_next_open(self):
+        from nvdl_runtime import tick
+        self.send()
+        prior = self.now
+        buy = Row(id="paper-id", client_order_id="nvdl1-2026-12-21-buy", symbol="NVDL",
+                  side="buy", filled_qty="5", status="canceled")
+        sell = Row(id="prior-exit", client_order_id="nvdl1-2026-12-21-sell-2059", symbol="NVDL",
+                   side="sell", filled_qty="3", status="expired")
+        with self.db:
+            self.db.execute("INSERT INTO nvdl_routes VALUES(?,?,?,?,?)",
+                            (sell.client_order_id, "2026-12-21T20:59:00+00:00", "SELL", "stop", sell.id))
+        self.now = prior + timedelta(days=1) - timedelta(minutes=90)
+        self.close += timedelta(days=1)
+        c = self.client
+        c.get_clock.return_value.next_close = self.close
+        c.get_order_by_id.side_effect = {buy.id:buy, sell.id:sell}.__getitem__
+        c.get_all_positions.return_value = [Row(symbol="NVDL", qty="2", qty_available="2", current_price=49)]
+        pos = {"NVDL": dict(qty=2, current_price=49, avg_entry_price=50, unrealized_pl=-2)}
+        self.assertTrue(exposure_confirmed(self.db, c, pos, "2026-12-22"))
+        self.assertFalse(exposure_confirmed(self.db, c, {}, "2026-12-22"))
+        c.get_orders.side_effect = [[], [sell, buy]]
+        c.submit_order.return_value = Row(id="today-exit")
+        outcomes = []
+        tick(self.db, now=self.now, opened=self.now, close=self.close, paper=True, positions=pos,
+             limits=dict(stop=.02, take=.05, activation=.01, trail=.01), entry_allowed=False,
+             drain=True, collect=Mock(), classify=Mock(), clock=lambda:self.now,
+             route=lambda side, reason, at: outcomes.append(self.send(action=side,opened=at)))
+        self.assertEqual(outcomes, ["submitted"])
+        self.assertLess(c.get_orders.call_args.kwargs["filter"].after, prior)
+        req = c.submit_order.call_args.kwargs["order_data"]
+        self.assertEqual((req.side, req.qty, req.client_order_id), ("sell",2,"nvdl1-2026-12-22-sell-1430"))
+
+    def test_unknown_prior_order_blocks_entry_and_exit(self):
+        self.client.submit_order.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.send()
+        self.now += timedelta(days=1)
+        self.close += timedelta(days=1)
+        self.assertEqual(self.send(), "prior exposure unresolved")
+        self.client.get_all_positions.return_value = [Row(symbol="NVDL",qty="1")]
+        self.assertEqual(self.send(action="SELL"), "unverified quantity")
+        self.client.submit_order.assert_called_once()
 
     def test_pending_stale_and_closed(self):
         self.client.get_orders.return_value = [Row(symbol="NVDL")]
