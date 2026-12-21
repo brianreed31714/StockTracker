@@ -10,6 +10,56 @@ from nvdl_eod import summarize, lines
 
 
 class RuntimeTests(TestCase):
+    def test_session_cadence_includes_nvdl_collection(self):
+        # Run the actual scheduling loop without importing the broker or startup code.
+        path = Path(__file__).with_name("momentum_trader_v1_10_runtime_audit.py")
+        main = next(n for n in ast.parse(path.read_bytes()).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "main")
+        loop = next(n for n in main.body if isinstance(n, ast.While))
+        code = compile(ast.Module(body=[loop], type_ignores=[]), str(path), "exec")
+        from nvdl_catalyst import due_slot
+        for enabled, duration, count, expected in (
+                (True, 1.5, 390, 60), (False, 0, 3, 60.2), (True, 65, 1, 68.2)):
+            elapsed = 0.0
+            visits = []
+            sleeps = []
+            def advance(seconds):
+                nonlocal elapsed
+                elapsed += seconds
+            def sleep(seconds):
+                sleeps.append(seconds)
+                advance(seconds)
+                if len(sleeps) == count:
+                    raise KeyboardInterrupt
+            def visit(now, opened, close):
+                slot = due_slot(now, opened, close)
+                if slot:
+                    advance(duration)
+                    visits.append((slot, due_slot(current(), opened, close)))
+            def current():
+                return self.open + timedelta(seconds=elapsed)
+            clock = Mock(is_open=True, next_close=self.open + timedelta(minutes=390))
+            report = Mock()
+            log = Mock()
+            exec(code, dict(time=Mock(monotonic=lambda: elapsed, sleep=sleep), timezone=timezone,
+                            trading=Mock(get_clock=lambda: advance(.2) or clock),
+                            utc_now=current, market_now=current, MARKET_TZ=timezone(timedelta(hours=-5)),
+                            _PREMARKET_CONTEXT={"session_date": "2026-12-21"},
+                            market_warmup_remaining_minutes=lambda: 0, NVDL_ENABLED=enabled,
+                            _aware_utc=lambda t: t, nvdl_cycle=visit, run_once=lambda: advance(2),
+                            maybe_send_stock_eod_report=report, CHECK_INTERVAL_SECONDS=60, log=log))
+            log.exception.assert_not_called()
+            self.assertEqual(report.call_count, count)
+            self.assertAlmostEqual(elapsed, count * expected)
+            if count == 390:
+                self.assertEqual(len(set(visits)), 26)
+                self.assertEqual(len(visits), 26)
+                self.assertTrue(all(start == end for start, end in visits))
+            elif enabled:
+                self.assertEqual(sleeps, [1])
+            else:
+                self.assertEqual(visits, [])
+
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)

@@ -1848,6 +1848,8 @@ def main():
 
     while True:
         try:
+            # Count clock and NVDL collection latency against the polling interval.
+            cycle_start = time.monotonic() if NVDL_ENABLED else None
             clock = trading.get_clock()
             now = utc_now()
 
@@ -1872,7 +1874,7 @@ def main():
                     sleep_until(target, f"MARKET OPEN WARMUP ({warmup:.0f}m remaining)")
                     continue
 
-                started=time.monotonic()
+                started = cycle_start if cycle_start is not None else time.monotonic()
                 run_once()
                 maybe_send_stock_eod_report()
                 time.sleep(max(1,CHECK_INTERVAL_SECONDS-(time.monotonic()-started)))
