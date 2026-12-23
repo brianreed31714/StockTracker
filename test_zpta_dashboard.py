@@ -142,13 +142,29 @@ class StatusTests(unittest.TestCase):
 
 
 class DashboardContractTests(unittest.TestCase):
+    def test_export_omits_pre_reload_sleeve(self):
+        from unittest.mock import patch
+        import publish_supporting_evidence as evidence
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            state = root / "old.json"
+            state.write_text(json.dumps({"zpta_shadow": {"price": 1}, "market_open": True}))
+            with patch.multiple(evidence, RUNTIME_ROOT=root, STATE_PATH=state, DB_PATH=root/"missing",
+                                GEO_LOG_PATH=root/"log", GEO_FEED_PATH=root/"geo",
+                                EVIDENCE_ROOT=root/"evidence", DAILY_ROOT=root/"daily"):
+                manifest, path = evidence.export("2026-12-22")
+            self.assertNotIn("zpta", json.dumps(manifest).lower())
+            self.assertEqual(json.loads((path.parent/"dashboard_state.json").read_text()),
+                             {"market_open": True})
+            self.assertIn("zpta_shadow", json.loads(state.read_text()))
+
     def test_retired_sleeve_absent(self):
         source=(Path(__file__).resolve().parent/"momentum_dashboard_v1_3_agentic.py").read_text(encoding="utf-8")
         compile(source,"dashboard","exec")
         self.assertNotIn("zpta", source.lower())
         root = Path(__file__).resolve().parent
-        for path in [*root.glob("momentum_trader_*.py"), root/"build_daily_review_bundle.py",
-                     root/"publish_supporting_evidence.py"]:
+        for path in [*root.glob("momentum_trader_*.py"), root/"build_daily_review_bundle.py"]:
             with self.subTest(path=path.name):
                 code = path.read_text(encoding="utf-8-sig")
                 compile(code, str(path), "exec")

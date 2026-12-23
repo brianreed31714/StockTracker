@@ -215,8 +215,12 @@ def export(date_text: str) -> tuple[dict[str, Any], Path]:
         stamps = [row.get(time_field) for row in rows if row.get(time_field)]
         files.append(file_metadata(path, len(rows), stamps[0] if stamps else None, stamps[-1] if stamps else None))
 
+    # The dashboard may still have a snapshot from before the trader reload.
+    dashboard = read_json(STATE_PATH)
+    if isinstance(dashboard, dict):
+        dashboard.pop("zpta_shadow", None)
     snapshots = {
-        "dashboard_state.json": read_json(STATE_PATH),
+        "dashboard_state.json": dashboard,
         "geo_feed.json": read_json(GEO_FEED_PATH),
     }
     for filename, payload in snapshots.items():
