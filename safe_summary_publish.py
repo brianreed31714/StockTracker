@@ -69,9 +69,8 @@ def summary_from(report, current=None):
     orders = metrics.get("orders") or {}
     decisions = metrics.get("decisions") or {}
     inputs = metrics.get("coverage") or {}
-    zpta = metrics.get("zpta_shadow") or {}
     fin = metrics.get("financial_leverage_shadow") or {}
-    if not all(isinstance(x, dict) for x in (realized, orders, decisions, inputs, zpta, fin)):
+    if not all(isinstance(x, dict) for x in (realized, orders, decisions, inputs, fin)):
         raise ValueError("Unexpected metrics structure")
 
     quality = review.get("data_quality")
@@ -201,8 +200,6 @@ def summary_from(report, current=None):
             "win_rate_pct": _number(realized.get("win_rate_pct")),
         },
         "shadow": {
-            "zpta_resolved_predictions": _count(zpta.get("resolved_predictions")),
-            "zpta_shadow_trades": _count(zpta.get("shadow_trades")),
             "financial_leverage_signal_rows": _count(fin.get("signal_rows")),
         },
         "eod_notification": {

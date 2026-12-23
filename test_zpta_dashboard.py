@@ -142,13 +142,17 @@ class StatusTests(unittest.TestCase):
 
 
 class DashboardContractTests(unittest.TestCase):
-    def test_uses_dated_forecasts_and_keeps_lifetime(self):
+    def test_retired_sleeve_absent(self):
         source=(Path(__file__).resolve().parent/"momentum_dashboard_v1_3_agentic.py").read_text(encoding="utf-8")
         compile(source,"dashboard","exec")
-        self.assertIn('daily_resolved_forecasts(DB)', source)
-        self.assertIn('all_time_resolved_forecasts(DB)', source)
-        self.assertIn('Daily detail (ET)', source)
-        self.assertIn('explain_zpta_status(z)', source)
+        self.assertNotIn("zpta", source.lower())
+        root = Path(__file__).resolve().parent
+        for path in [*root.glob("momentum_trader_*.py"), root/"build_daily_review_bundle.py",
+                     root/"publish_supporting_evidence.py"]:
+            with self.subTest(path=path.name):
+                code = path.read_text(encoding="utf-8-sig")
+                compile(code, str(path), "exec")
+                self.assertNotIn("zpta", code.lower())
         self.assertIn('READ ONLY', source)
 
 

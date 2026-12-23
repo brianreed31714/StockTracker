@@ -16,7 +16,7 @@ XOM, WMT, AMZN, AAPL, NVDA, TSLA, NBIS, SPY, QQQ, GLD.
 
 SHADOW-only research symbols: XLF, FAS, FAZ. These are not in `TRADE_SYMBOLS`.
 
-ZPTA is an integrated SHADOW-only OTC specialist. It is not in `TRADE_SYMBOLS`, never reaches the Alpaca order-submission path, and uses an isolated virtual sleeve while writing evidence into the StockTracker database and daily review.
+ZPTA is retired from scheduled work, the dashboard and daily reporting. Historical research remains available offline.
 
 ## Architecture
 - Alpaca paper account executes simulated orders.
@@ -47,14 +47,6 @@ ZPTA is an integrated SHADOW-only OTC specialist. It is not in `TRADE_SYMBOLS`, 
 9. `stocktracker_deployment_agent.py` validates protected capabilities, updates the local repo, restarts approved components, and records local deployment state.
 10. `stocktracker_supervisor.py` watches the deployment agent, trader, geo feed, and dashboard and restarts missing processes.
 
-## ZPTA integrated shadow sleeve
-- `zpta_specialist_v0_1.py` is imported and invoked by the active StockTracker trader during regular-session cycles.
-- Competing models: breakout continuation, momentum pullback, VWAP reclaim, and exhaustion/exit risk.
-- Every forecast is resolved at 5, 15, and 60 minutes and stored in `zpta_predictions`.
-- Virtual entries/exits are stored in `zpta_shadow_trades`; no broker order function exists in the specialist.
-- OTC sparsity is handled with clock-time lookbacks rather than assuming each observed print represents one minute.
-- Alpaca OTC data is attempted first; delayed Yahoo chart data is permitted only for shadow research fallback.
-- Promotion requires at least 20 sessions and 300 resolved forecasts plus positive post-slippage expectancy, profit factor >=1.25, drawdown <=8%, and explicit approval before any live redesign.
 
 ## Protected deployment invariants
 Future trader releases must preserve:
@@ -102,4 +94,4 @@ A fresh ChatGPT session should use this file plus `analysis/performance/latest.*
 - No premarket orders are submitted.
 
 ## Approved remediation work (2026-10-09)
-The user approved implementing proposals P-STOCK-20261008-01 through -06, plus NBIS runtime verification, independent methodology scorecards, equity curve/return attribution, and unattended daily health assessment. Approval does not imply code deployed. Preserve paper-only, risk limits, and shadow isolation. Implementation agents should prioritize restoring empty premarket and financial leverage datasets, ZPTA zero shadow trades, funnel and missed-opportunity outcome instrumentation, ATR exit counterfactuals, geo deduplication, NBIS env/runtime reconciliation, and daily methodology attribution. Verify tests, publish evidence and deployment status. ChatGPT daily external review is scheduled separately; Windows review/supervisor remain necessary.
+The user approved implementing proposals P-STOCK-20261008-01 through -06, plus NBIS runtime verification, independent methodology scorecards, equity curve/return attribution, and unattended daily health assessment. Approval does not imply code deployed. Preserve paper-only, risk limits, and shadow isolation. Implementation agents should prioritize restoring empty premarket and financial leverage datasets, funnel and missed-opportunity outcome instrumentation, ATR exit counterfactuals, geo deduplication, NBIS env/runtime reconciliation, and daily methodology attribution. Verify tests, publish evidence and deployment status. ChatGPT daily external review is scheduled separately; Windows review/supervisor remain necessary.

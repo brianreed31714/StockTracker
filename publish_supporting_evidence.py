@@ -67,9 +67,6 @@ TABLE_QUERIES = {
     "financial_leverage_signals": ("ts", "SELECT * FROM financial_leverage_signals WHERE ts>=? AND ts<? ORDER BY ts"),
     "financial_leverage_outcomes": ("observed_at", "SELECT * FROM financial_leverage_outcomes WHERE observed_at>=? AND observed_at<? ORDER BY observed_at"),
     "premarket_intelligence": ("ts", "SELECT * FROM premarket_intelligence WHERE ts>=? AND ts<? ORDER BY ts"),
-    "zpta_observations": ("ts", "SELECT * FROM zpta_observations WHERE ts>=? AND ts<? ORDER BY ts"),
-    "zpta_predictions": ("created_ts", "SELECT * FROM zpta_predictions WHERE created_ts>=? AND created_ts<? ORDER BY created_ts"),
-    "zpta_shadow_trades": ("entry_ts", "SELECT * FROM zpta_shadow_trades WHERE entry_ts>=? AND entry_ts<? ORDER BY entry_ts"),
 }
 
 SENSITIVE_KEY = re.compile(r"(?i)(api.?key|secret|password|authorization|access.?token|refresh.?token)")
@@ -153,7 +150,6 @@ def integrity_analysis(tables: dict[str, list[dict[str, Any]]]) -> dict[str, Any
     funnel = tables.get("decision_funnel", [])
     attempts = tables.get("order_attempts", [])
     fills = tables.get("fills", [])
-    predictions = tables.get("zpta_predictions", [])
 
     event_ids = [str(x.get("event_id") or "") for x in funnel if x.get("event_id")]
     event_set = set(event_ids)
@@ -162,10 +158,6 @@ def integrity_analysis(tables: dict[str, list[dict[str, Any]]]) -> dict[str, Any
     accepted_missing_id = [
         x for x in attempts
         if int(float(x.get("accepted") or 0)) > 0 and not x.get("alpaca_order_id")
-    ]
-    resolved_missing_return = [
-        x for x in predictions
-        if x.get("resolved_ts") not in (None, "") and x.get("forward_return") in (None, "")
     ]
     fill_keys = [str(x.get("alpaca_order_id") or "") for x in fills if x.get("alpaca_order_id")]
 
@@ -178,11 +170,8 @@ def integrity_analysis(tables: dict[str, list[dict[str, Any]]]) -> dict[str, Any
         issues.append("ACCEPTED_ATTEMPTS_WITHOUT_ORDER_ID")
     if len(fill_keys) != len(set(fill_keys)):
         issues.append("DUPLICATE_FILL_ORDER_IDS")
-    if resolved_missing_return:
-        issues.append("RESOLVED_ZPTA_PREDICTIONS_WITHOUT_RETURN")
 
     gates = Counter(str(x.get("gate_reason") or "UNKNOWN") for x in attempts)
-    exit_reasons = Counter(str(x.get("exit_reason") or "UNKNOWN") for x in tables.get("zpta_shadow_trades", []))
     return {
         "status": "PASS" if not issues else "WARN",
         "issues": issues,
@@ -192,9 +181,7 @@ def integrity_analysis(tables: dict[str, list[dict[str, Any]]]) -> dict[str, Any
         "orphan_order_attempts": len(orphan_attempts),
         "accepted_attempts_without_order_id": len(accepted_missing_id),
         "duplicate_fill_order_ids": len(fill_keys) - len(set(fill_keys)),
-        "resolved_zpta_predictions_without_return": len(resolved_missing_return),
         "order_gate_counts": dict(gates),
-        "zpta_exit_reason_counts": dict(exit_reasons),
     }
 
 

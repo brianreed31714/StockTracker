@@ -2,7 +2,7 @@
 
 Daily performance delivery is owned by the report-only Windows task
 `TradingOps Daily Paper EOD` at 4 PM Pacific, including weekends. It combines
-StockTracker, CryptoTracker and the ZPTA sleeve using a single dated receipt.
+StockTracker and CryptoTracker using a single dated receipt.
 The legacy in-engine performance push is disabled to prevent an overlapping
 notification. Research/model-review generation remains independent.
 
@@ -23,7 +23,7 @@ Research resources:
 - [Agentic setup](AGENTIC_SETUP.md)
 
 Paper-only protection: `PAPER_ONLY = True` and
-`TradingClient(..., paper=True)`. ZPTA and leverage sleeves remain shadow
+`TradingClient(..., paper=True)`. Leverage sleeves remain shadow
 research unless explicitly redesigned and approved.
 
 From the Windows repository folder, after an explicit clean fast-forward:
