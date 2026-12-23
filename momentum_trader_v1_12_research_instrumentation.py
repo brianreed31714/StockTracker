@@ -1,5 +1,5 @@
 """
-Momentum Trader v1.9 — PAPER-ONLY market-aware trader with integrated ZPTA specialist shadow research.
+Momentum Trader v1.9 — PAPER-ONLY market-aware trader.
 
 Tradable: XOM, WMT, AMZN, AAPL, NVDA, TSLA, NBIS, SPY, QQQ, GLD
 Context: SPY, QQQ, GLD, USO, VIX (^VIX via Yahoo chart endpoint; VIXY fallback)
@@ -11,7 +11,6 @@ Design:
 - Per-symbol confirmation counters, stops, take profit, trailing stop.
 - Portfolio limits across all positions.
 - SQLite audit trail + dashboard_state.json + daily CSV logs.
-- Integrated ZPTA OTC specialist: shadow-only models, outcomes, and virtual sleeve.
 - PAPER ONLY. Refuses live trading.
 
 This is experimental software, not a validated profitable strategy.
@@ -26,7 +25,6 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import requests
-import zpta_specialist_v0_2_gate_audit as zpta_specialist
 from dotenv import load_dotenv
 from alpaca.common.exceptions import APIError
 from alpaca.data.historical.stock import StockHistoricalDataClient
@@ -1627,8 +1625,8 @@ def place_sell(symbol,position,price,reason):
     except Exception as e: log.exception("SELL failed %s",symbol); return False,str(e)
 
 # ---------------- Main cycle ----------------
-def write_state(rows,vix,geo,regime,financial_shadow,zpta_shadow,positions,market_open):
-    state={"generated_at":utc_now().isoformat(),"market_open":market_open,"paper_only":True,"vix":vix,"geo":geo,"market_regime_shadow":regime,"financial_leverage_shadow":financial_shadow,"zpta_shadow":zpta_shadow,"premarket_context":dict(_PREMARKET_CONTEXT),
+def write_state(rows,vix,geo,regime,financial_shadow,positions,market_open):
+    state={"generated_at":utc_now().isoformat(),"market_open":market_open,"paper_only":True,"vix":vix,"geo":geo,"market_regime_shadow":regime,"financial_leverage_shadow":financial_shadow,"premarket_context":dict(_PREMARKET_CONTEXT),
            "portfolio":{"open_positions":len(positions),"exposure":sum(p["market_value"] for p in positions.values()),"realized_today":realized_today(),"trades_today":trades_today()},
            "signals":rows,"positions":list(positions.values())}
     tmp=STATE_PATH.with_suffix(STATE_PATH.suffix+".tmp"); tmp.write_text(json.dumps(state,indent=2),encoding="utf-8"); tmp.replace(STATE_PATH)
@@ -1692,13 +1690,6 @@ def research_audit_cycle(snaps):
 
 def run_once():
     sync_fills(); open_now=market_is_open(); geo=geo_snapshot(); vix=fetch_vix(); regime=market_regime_shadow(vix); maybe_log_market_regime(regime)
-    zpta_shadow={"status":"DISABLED","shadow_only":True}
-    if zpta_specialist.ZPTA_SHADOW_ENABLED:
-        try:
-            zpta_shadow=zpta_specialist.run_once()
-        except Exception as exc:
-            zpta_shadow={"status":"ERROR","shadow_only":True,"error":str(exc)[:300]}
-            log.warning("ZPTA shadow cycle failed: %s",exc)
     needed=list(dict.fromkeys(TRADE_SYMBOLS+CONTEXT_SYMBOLS+SHADOW_FINANCIAL_SYMBOLS)); snaps={}
     for sym in needed:
         try: snaps[sym]=snapshot(sym)
@@ -1810,9 +1801,9 @@ def run_once():
     for rec in rows:
         rec.pop("_decision_event_id",None)
     rows.sort(key=lambda x:x["score"],reverse=True)
-    write_state(rows,vix,geo,regime,fin_shadow,zpta_shadow,positions,open_now)
+    write_state(rows,vix,geo,regime,fin_shadow,positions,open_now)
     lead=" | ".join(f"{r['symbol']} {r['score']:.1f} {r['decision']}" for r in rows[:5])
-    log.info("REGIME=%s %.0f | FIN_SHADOW=%s %.0f | ZPTA=%s score=%s action=%s | VIX=%s %.2f%%/15m | %s", regime.get("state"), float(regime.get("score") or 0), fin_shadow.get("candidate"), float(fin_shadow.get("score") or 0), zpta_shadow.get("status"), zpta_shadow.get("ensemble_score","-"), zpta_shadow.get("action","-"), f"{vix['level']:.2f}" if vix.get('level') is not None else vix['source'], vix.get('change_15m',0)*100, lead)
+    log.info("REGIME=%s %.0f | FIN_SHADOW=%s %.0f | VIX=%s %.2f%%/15m | %s", regime.get("state"), float(regime.get("score") or 0), fin_shadow.get("candidate"), float(fin_shadow.get("score") or 0), f"{vix['level']:.2f}" if vix.get('level') is not None else vix['source'], vix.get('change_15m',0)*100, lead)
     if not open_now: log.info("TEST MODE: market closed — no orders submitted")
 
 def write_runtime_audit():
@@ -1825,11 +1816,9 @@ def write_runtime_audit():
         "market_data_feed": ALPACA_DATA_FEED_NAME,
         "premarket_enabled": PREMARKET_ENABLED,
         "financial_leverage_shadow_enabled": FIN_LEVERAGE_SHADOW_ENABLED,
-        "zpta_shadow_enabled": zpta_specialist.ZPTA_SHADOW_ENABLED,
         "research_gates": {
             "premarket_status": "enabled_not_proven" if PREMARKET_ENABLED else "disabled",
             "financial_leverage_status": "enabled_not_proven" if FIN_LEVERAGE_SHADOW_ENABLED else "disabled",
-            "zpta_gate_reason_logging": True,
             "geo_dedup_counterfactual": True,
             "atr_exit_counterfactual": "instrumented",
             "confirmation_forward_outcomes": "instrumented_approximate",
@@ -1851,9 +1840,7 @@ def write_runtime_audit():
 def main():
     write_runtime_audit()
     init_db(); acct=trading.get_account()
-    log.info("Momentum Trader v1.12 PAPER ONLY + MARKET-AWARE + ZPTA SHADOW SPECIALIST | account=%s | symbols=%s",acct.status,",".join(TRADE_SYMBOLS))
-    zpta_specialist.init_db()
-    log.info("ZPTA shadow specialist: %s | provider=%s | broker orders=DISABLED", "ENABLED" if zpta_specialist.ZPTA_SHADOW_ENABLED else "DISABLED", zpta_specialist.DATA_PROVIDER)
+    log.info("Momentum Trader v1.12 PAPER ONLY + MARKET-AWARE | account=%s | symbols=%s",acct.status,",".join(TRADE_SYMBOLS))
     log.info("Market data feed: %s", ALPACA_DATA_FEED_NAME.upper())
     log.info("Dashboard state: %s", STATE_PATH)
     log.info("Premarket: %s | start %dm before open | refresh offsets=%s | social=%s",

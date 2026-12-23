@@ -42,6 +42,7 @@ class BridgeTests(unittest.TestCase):
              "title": "PRIVATE_STRATEGY_TRADE_SECRET", "evidence": ["PRIVATE_LOG_LINE"]}
         ]}
         rendered = json.dumps(bridge.summary_from(report, current))
+        self.assertNotIn("zpta", rendered.lower())
         for phrase in ("PRIVATE_ACCOUNT_ID", "BROKER_SECRET_ORDER_ID", "XOM",
                        "PRIVATE_PROVIDER_TOKEN", "DO_NOT_EXPORT", "SECRET_REVIEW_TEXT",
                        "PRIVATE_STRATEGY_TRADE_SECRET", "PRIVATE_LOG_LINE"):

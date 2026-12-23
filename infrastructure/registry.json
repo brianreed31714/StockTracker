@@ -110,8 +110,7 @@
       "manifest_key": "trader",
       "managed_by": "supervisor",
       "depends_on": [
-        "geo_feed",
-        "zpta_shadow"
+        "geo_feed"
       ],
       "dependency_optional": [
         "geo_feed"
@@ -121,6 +120,9 @@
       "source_files": [
         "momentum_trader_v1_9_zpta_shadow.py",
         "momentum_trader_v1_10_runtime_audit.py",
+        "momentum_trader_v1_11_research_audit.py",
+        "momentum_trader_v1_12_research_instrumentation.py",
+        "momentum_trader_v1_12_1_smoke.py",
         "nvdl_catalyst.py",
         "nvdl_inputs.py",
         "nvdl_orders.py",
@@ -135,10 +137,7 @@
       "health": {
         "type": "process_plus_dashboard_state",
         "artifact": "dashboard_state.json"
-      },
-      "code_imports": [
-        "zpta_shadow"
-      ]
+      }
     },
     {
       "id": "dashboard",
@@ -155,8 +154,7 @@
       "deployment_component": "dashboard",
       "script_pattern": "momentum_dashboard_*.py",
       "source_files": [
-        "momentum_dashboard_v1_3_agentic.py",
-        "zpta_dashboard_support.py"
+        "momentum_dashboard_v1_3_agentic.py"
       ],
       "health": {
         "type": "process_plus_dependency_health"
@@ -239,23 +237,6 @@
       ]
     },
     {
-      "id": "zpta_shadow",
-      "role": "shadow_research_only",
-      "entrypoint": "zpta_specialist_v0_1.py",
-      "managed_by": null,
-      "depends_on": [],
-      "deployment_component": null,
-      "script_pattern": null,
-      "source_files": [
-        "zpta_specialist_v0_1.py",
-        "zpta_research_runtime.py",
-        "research/zpta_opportunity_audit.py"
-      ],
-      "health": {
-        "type": "not_applicable"
-      }
-    },
-    {
       "id": "host_audit",
       "role": "read_only_audit",
       "entrypoint": "infrastructure/audit_both_projects.ps1",
@@ -307,7 +288,6 @@
     "StockTracker's configured fallback is v1.9, not a verified currently deployed release.",
     "Scheduled task settings are inferred from the tracked installer script; host inventory must confirm them.",
     "Alpaca trader source must preserve PAPER_ONLY=True and TradingClient(...,paper=True).",
-    "ZPTA specialist is imported by the trader for shadow-only research, not an independently managed Python process.",
     "Post-close reviews are launched from the paper trader and from the weekday Scheduled Task; both use post_close_review_policy.py, with three attempts per market session and 15-minute cooldown. No running trader reload is implied by a successful GitHub commit.",
     "Weekday EOD review task is 13:35 America/Los_Angeles on the Windows Pacific host; installer changes do not alter already-installed tasks. Operator uses infrastructure/apply_review_135.ps1 -Apply to update only the existing trigger.",
     "For a relative StockTrader script with no supervisor log, local activation requires independent OS-observed process CWD matching the StockTracker repo and CIM/psutil creation timestamps matching within 3 seconds. psutil is a required local Python dependency; absent/inaccessible CWD fails closed.",
@@ -353,10 +333,10 @@
     },
     {
       "name": "Yahoo market data",
-      "mode": "shadow_research_fallback",
+      "mode": "market_context",
       "component": "trader",
       "endpoint": "source-defined",
-      "current_policy": "delayed research-only fallback, no brokerage orders"
+      "current_policy": "VIX market context with VIXY fallback"
     }
   ],
   "data_contracts": [

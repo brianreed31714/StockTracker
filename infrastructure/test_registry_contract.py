@@ -109,7 +109,7 @@ class RegistryContractTests(unittest.TestCase):
             expected = "smart_money"
             unrelated = "trader"
         else:
-            changed = ["zpta_specialist_v0_1.py"]
+            changed = ["nvdl_runtime.py"]
             expected = "trader"
             unrelated = "geo_feed"
         impact = change_impact(self.registry, changed)

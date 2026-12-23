@@ -28,13 +28,17 @@ This file describes the **repository design**, not a claim that every service is
 | Dashboard | `momentum_dashboard_v1_3_agentic.py` | Supervisor | Read-only paper and research status |
 | Daily review | `run_daily_model_review.bat` | StockTracker Daily Review task and trader post-close path | EOD proposals and evidence |
 
-## ZPTA shadow specialist dashboard (October 19, 2026)
+## Retired ZPTA research
 
-The read-only `momentum_dashboard_v1_3_agentic.py` now uses `zpta_dashboard_support.py` to classify and explain the *actual* ZPTA error recorded in `dashboard_state.json`, without printing raw provider exceptions or credentials. The error remains visible until the specialist recovers. The last stored quote includes its original timestamp and an explicit **historical, not live** label; no stale market data is substituted into live signal metrics.
+Historical tables and offline studies are retained. The trader, dashboard, daily bundle,
+evidence and sanitized summary no longer use the specialist. The v1.9 fallback keeps
+its original filename for existing host manifests.
 
-ZPTA resolved forecast detail is now grouped by the **Eastern Time date of resolution**, model, and horizon, with correct per-date sample counts, accuracy and average returns. The former lifetime aggregates are preserved under an **All-time summary** tab. The dashboard SQLite connections use read-only mode with explicit closure to avoid Windows file-lock leaks and accidental database creation. These changes do not edit the shadow specialist, the paper trader, its process, the source database, or the provider credentials.
-
-**Outstanding:** A user screenshot of `Status: ERROR` proves the specialist reported an exception, but does not establish its root cause. The underlying provider/data or specialist exception can only be diagnosed from the Windows-local `zpta_shadow.error` state or local logs. Code CI and visible dashboard improvements do not establish live data-feed recovery. A normal Git auto-sync may refresh Streamlit files; no `READY_TO_DEPLOY` request or broad restart is authorized for a presentation-only repair.
+On release, reload the trader and dashboard through the existing release process.
+Check that a fresh dashboard snapshot and daily output omit the retired sleeve.
+The separate Windows task `TradingOps Daily Paper EOD` must also omit its row,
+including when reading older data. Verify the next scheduled report and receipt
+without triggering a duplicate send.
 
 ## Provider and data dependencies
 
@@ -50,7 +54,7 @@ ZPTA resolved forecast detail is now grouped by the **Eastern Time date of resol
 
 ## Non-negotiable operating constraints
 
-The currently approved StockTracker trading path is paper-only: trader code must contain `PAPER_ONLY = True`, create `TradingClient(..., paper=True)`, and retain risk limits. ZPTA and leverage research remain shadow-only; no promotion to live execution is authorized.
+The currently approved StockTracker trading path is paper-only: trader code must contain `PAPER_ONLY = True`, create `TradingClient(..., paper=True)`, and retain risk limits. Leverage research remains shadow-only; no promotion to live execution is authorized.
 
 ## Local host inventory (read-only)
 
