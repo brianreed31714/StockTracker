@@ -120,6 +120,9 @@
       "source_files": [
         "momentum_trader_v1_9_zpta_shadow.py",
         "momentum_trader_v1_10_runtime_audit.py",
+        "momentum_trader_v1_11_research_audit.py",
+        "momentum_trader_v1_12_research_instrumentation.py",
+        "momentum_trader_v1_12_1_smoke.py",
         "nvdl_catalyst.py",
         "nvdl_inputs.py",
         "nvdl_orders.py",
