@@ -1,30 +1,25 @@
 {
   "broker_trade_health_verified": false,
-  "daily_review_last_run_utc": "2026-12-22T21:35:00+00:00",
-  "daily_review_last_task_result": 0,
+  "daily_review_last_run_utc": "2026-12-25T21:35:00+00:00",
+  "daily_review_last_task_result": 24,
   "daily_review_task_state": "Ready",
   "daily_review_task_status": "TASK_NAME_OBSERVED",
-  "disk_code_sha256": "7f6752e0798ff16e7fec436748a0740649d228ebb7f0ca3295a6a5bf8140814e",
+  "disk_code_sha256": "61226818c266efd9784b205e2e291d712057a5697cbce24133d398e7511d5f25",
   "disk_dependencies_sha256": "e486b49b09c467de0160f244ba49cc757ceac371aea39cec3424b704f644e3b2",
   "eod_notification_receipt": {
     "device_delivery_verified": false,
-    "observed_at_utc": "2026-12-22T21:36:27.558255+00:00",
-    "provider_accepted": true,
-    "provider_status": "API_ACCEPTED",
-    "review_date": "2026-12-22",
-    "review_sha256": "d903e62fac32e747efca9df3ac5cc1f07b9176511846b0b1276fd1a01bc3a793",
-    "source_commit": "6b70410c343fceaee7a7c559279a6895bebc7fc8",
-    "summary_blob_sha": "cfe9093fd8824a82d4bfa31d2a94bec00391e734"
+    "provider_accepted": false,
+    "provider_status": "UNVERIFIED"
   },
-  "git_head": "6b70410c343fceaee7a7c559279a6895bebc7fc8",
+  "git_head": "bb151863b14ba0c23a08cb3386aacfbcc78675e8",
   "in_memory_trader_digest_verified": false,
   "loaded_dependencies_verified": false,
-  "observed_at_utc": "2026-12-23T03:34:50.550100+00:00",
+  "observed_at_utc": "2026-12-28T08:14:39.776872+00:00",
   "post_sync_eod_verified": false,
   "process_identity_observed": true,
   "processes_stable": false,
   "project": "StockTracker",
   "schema": "stocktracker_windows_attestation_v1",
   "source_code_synced": true,
-  "state": "CODE_SYNCED_RUNTIME_UNVERIFIED"
+  "state": "CODE_SYNCED_PROCESS_OBSERVED"
 }
