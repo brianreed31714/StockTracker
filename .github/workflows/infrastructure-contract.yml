@@ -24,7 +24,7 @@ jobs:
       - name: Offline NVDA signal and NVDL paper sleeve tests
         run: |
           python -m pip install 'alpaca-py>=0.30'
-          python -m unittest test_nvdl_inputs test_nvdl_catalyst test_nvdl_runtime test_nvdl_orders
+          python -m unittest test_nvdl_inputs test_nvdl_catalyst test_nvdl_runtime test_nvdl_orders test_momentum_guard
       - name: Detect unmapped changed Python modules
         run: |
           python - <<'PY'

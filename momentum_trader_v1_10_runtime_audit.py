@@ -26,6 +26,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import requests
+import momentum_guard
+from research import momentum_trials
 import zpta_specialist_v0_1 as zpta_specialist
 from post_close_review_policy import review_retry_decision
 from dotenv import load_dotenv, dotenv_values
@@ -329,6 +331,8 @@ def _audit_gate_reason(message, attempted=False, accepted=False):
     if accepted:
         return "ORDER_ACCEPTED"
     text = str(message or "").strip().lower()
+    if text in momentum_guard.PREFLIGHT_BLOCKS:
+        return momentum_guard.PREFLIGHT_BLOCKS[text]
     if "max open positions" in text:
         return "MAX_OPEN_POSITIONS"
     if "portfolio exposure limit" in text:
@@ -346,7 +350,7 @@ def _audit_gate_reason(message, attempted=False, accepted=False):
 
 def _order_was_attempted(message):
     text = str(message or "").strip().lower()
-    return text not in {
+    return text not in momentum_guard.PREFLIGHT_BLOCKS and text not in {
         "max open positions",
         "portfolio exposure limit",
         "daily trade limit",
@@ -509,8 +513,13 @@ def get_recent_bars(symbol, minutes=90):
     return list(bars[symbol]) if symbol in bars.data else []
 
 def snapshot(symbol):
-    bars = get_recent_bars(symbol)
-    return snapshot_from_bars(symbol, bars)
+    bars = momentum_guard.completed_bars(get_recent_bars(symbol), utc_now())
+    result = snapshot_from_bars(symbol, bars)
+    try:
+        result["atr"] = momentum_trials.atr_fraction(bars)
+    except Exception:
+        result["atr"] = None
+    return result
 
 def snapshot_from_bars(symbol, bars):
     if len(bars) < 21: raise RuntimeError(f"Not enough bars for {symbol}: {len(bars)}")
@@ -518,7 +527,7 @@ def snapshot_from_bars(symbol, bars):
     price = closes[-1]; s20 = sma(closes,20)
     avg_vol = sum(vols[-21:-1])/20 if len(vols)>=21 else max(vols[-1],1)
     return {
-        "symbol":symbol, "price":price, "sma20":s20,
+        "symbol":symbol, "price":price, "sma20":s20, "bar_time":bars[-1].timestamp.isoformat(),
         "momentum_5m":pct_change(price,closes[-6]) if len(closes)>=6 else 0,
         "momentum_15m":pct_change(price,closes[-16]) if len(closes)>=16 else 0,
         "rsi14":rsi(closes,14), "volume_ratio": vols[-1]/avg_vol if avg_vol else 1.0,
@@ -886,7 +895,7 @@ def capture_financial_leverage_outcomes(fin):
                 continue
             age_minutes = (utc_now() - sig_ts.astimezone(timezone.utc)).total_seconds() / 60.0
             for horizon in FIN_LEVERAGE_OUTCOME_HORIZONS:
-                if age_minutes < horizon:
+                if not horizon <= age_minutes <= horizon + 2:
                     continue
                 exists = conn.execute(
                     "SELECT 1 FROM financial_leverage_outcomes WHERE signal_id=? AND horizon_minutes=?",
@@ -1570,11 +1579,13 @@ def maybe_send_stock_eod_report():
 
 
 def sync_fills():
-    """Long-only FIFO-ish ledger per symbol from Alpaca closed orders."""
+    """Long-only moving-average ledger. Return False on broker read failure."""
     try:
         req=GetOrdersRequest(status="closed",symbols=PORTFOLIO_SYMBOLS,limit=500)
         orders=list(trading.get_orders(filter=req))
-    except Exception: return
+    except Exception:
+        log.exception("Closed orders unavailable")
+        return False
     fills=[]
     for o in orders:
         fq=float(getattr(o,"filled_qty",0) or 0); fp=float(getattr(o,"filled_avg_price",0) or 0); ft=getattr(o,"filled_at",None)
@@ -1582,7 +1593,11 @@ def sync_fills():
             side=str(o.side).lower().split(".")[-1]; fills.append((ft,str(o.id),o.symbol,side,fq,fp))
     fills.sort(key=lambda x:x[0])
     with db_connect() as c:
+        # Serialize the read/insert pair. Never realize a duplicate fill twice.
+        c.execute("BEGIN IMMEDIATE")
         existing={r[0] for r in c.execute("SELECT alpaca_order_id FROM fills")}
+        if all(f[1] in existing for f in fills):
+            return True
         inventory={}
         for r in c.execute("SELECT symbol,side,qty,price FROM fills ORDER BY ts"):
             q,cost=inventory.get(r[0],(0.0,0.0))
@@ -1591,35 +1606,60 @@ def sync_fills():
                 sold=min(q,r[2]); avg=cost/q; inventory[r[0]]=(q-sold,cost-avg*sold)
         for ft,oid,sym,side,qty,price in fills:
             if oid in existing: continue
+            existing.add(oid)
             q,cost=inventory.get(sym,(0.0,0.0)); pnl=None
             if side=="buy": inventory[sym]=(q+qty,cost+qty*price)
             elif q>0:
                 sold=min(q,qty); avg=cost/q; pnl=(price-avg)*sold; inventory[sym]=(q-sold,cost-avg*sold)
             c.execute("INSERT OR IGNORE INTO fills VALUES(?,?,?,?,?,?)",(oid,ft.astimezone(timezone.utc).isoformat(),sym,side,qty,price))
             if pnl is not None: c.execute("INSERT INTO realized(ts,symbol,pnl) VALUES(?,?,?)",(ft.astimezone(timezone.utc).isoformat(),sym,pnl))
+    return True
 
 def market_is_open(): return bool(trading.get_clock().is_open)
 
-# confirmation/high-water are process state; rebuilt naturally after restart
+# Confirmations are process-local. Verified peaks persist across restarts.
 buy_counts={s:0 for s in TRADE_SYMBOLS}; sell_counts={s:0 for s in TRADE_SYMBOLS}; highs={}
 
-def decide(symbol,score,position,price):
+last_signal_bar = {}
+
+def decide(symbol,score,position,price,bar_time):
+    fresh = momentum_guard.advance_confirmation(
+        symbol, bar_time, last_signal_bar, buy_counts, sell_counts)
+
     if position:
         entry=position["avg_entry_price"]; pnl=pct_change(price,entry); highs[symbol]=max(highs.get(symbol,price),price)
         if pnl <= -STOP_LOSS_PCT: return "SELL",f"hard stop {pnl:.2%}"
         if pnl >= TAKE_PROFIT_PCT: return "SELL",f"take profit {pnl:.2%}"
         if pct_change(highs[symbol],entry)>=TRAILING_STOP_ACTIVATION_PCT and pct_change(price,highs[symbol])<=-TRAILING_STOP_PCT:
             return "SELL",f"trailing stop; high ${highs[symbol]:.2f}"
+        if not fresh:
+            return "HOLD", "awaiting new completed bar"
         sell_counts[symbol]=sell_counts[symbol]+1 if score<=SELL_SCORE_THRESHOLD else 0
         buy_counts[symbol]=0
         if sell_counts[symbol]>=SELL_CONFIRMATIONS: sell_counts[symbol]=0; return "SELL",f"score {score:.1f} <= {SELL_SCORE_THRESHOLD} confirmed"
         return "HOLD",f"position open; score {score:.1f}; pnl {pnl:.2%}"
     highs.pop(symbol,None); sell_counts[symbol]=0
+    if not fresh:
+        return "HOLD", "awaiting new completed bar"
     buy_counts[symbol]=buy_counts[symbol]+1 if score>=BUY_SCORE_THRESHOLD else 0
     if buy_counts[symbol]>=BUY_CONFIRMATIONS: buy_counts[symbol]=0; return "BUY",f"score {score:.1f} >= {BUY_SCORE_THRESHOLD} confirmed"
     return "HOLD",f"no position; score {score:.1f}; buy confirm {buy_counts[symbol]}/{BUY_CONFIRMATIONS}"
 
 def place_buy(symbol,price,reason,positions):
+    # A previous candidate or a same-cycle exit may still be settling.
+    try:
+        current, block = momentum_guard.checked_positions(
+            client=trading, request=GetOrdersRequest(status="open", limit=500),
+            sync=sync_fills, positions=all_positions, connect=db_connect,
+            symbol=symbol, universe=PORTFOLIO_SYMBOLS, now=utc_now)
+        if block:
+            return False, block
+        if not market_is_open():
+            return False, "market closed"
+        positions = current
+    except Exception:
+        log.exception("Paper entry exposure check failed")
+        return False, "exposure unverified"
     if NVDL_ENABLED:
         from nvdl_orders import exposure_confirmed
         try:
@@ -1643,6 +1683,18 @@ def place_buy(symbol,price,reason,positions):
     except Exception as e: log.exception("BUY failed %s",symbol); return False,str(e)
 
 def place_sell(symbol,position,price,reason):
+    if not math.isfinite(position["qty"]) or position["qty"] <= 0:
+        return False, "invalid long position"
+    try:
+        with db_connect() as db:
+            block = momentum_guard.exit_blocker(
+                db, trading, symbol, position["qty"],
+                GetOrdersRequest(status="open", symbols=[symbol], limit=500))
+        if block:
+            return False, block
+    except Exception:
+        log.exception("Paper exit verification failed")
+        return False, "exposure unverified"
     try:
         o=trading.submit_order(order_data=MarketOrderRequest(symbol=symbol,qty=abs(position["qty"]),side=OrderSide.SELL,time_in_force=TimeInForce.DAY))
         row={"id":str(uuid.uuid4()),"ts":utc_now().isoformat(),"symbol":symbol,"side":"sell","qty":abs(position["qty"]),"price":price,"notional":abs(position["qty"])*price,"reason":reason,"alpaca_order_id":str(o.id)}
@@ -1659,8 +1711,43 @@ def write_state(rows,vix,geo,regime,financial_shadow,zpta_shadow,positions,marke
     tmp=STATE_PATH.with_suffix(STATE_PATH.suffix+".tmp"); tmp.write_text(json.dumps(state,indent=2),encoding="utf-8"); tmp.replace(STATE_PATH)
 
 
+def capture_trials(samples, positions, close, warmup=False):
+    try:
+        with db_connect() as db:
+            momentum_trials.record(
+                db, now=utc_now(), close=close, samples=samples, positions=positions,
+                warmup=warmup, limits={"trade": MAX_TRADE_DOLLARS, "total": MAX_TOTAL_EXPOSURE,
+                                       "positions": MAX_OPEN_POSITIONS})
+    except Exception:
+        log.exception("Shadow observation unavailable")
+
+
+def opening_observations(close):
+    """Observe carried positions without submitting orders or changing stops."""
+    positions = all_positions(strict=True)
+    samples = []
+    for symbol in TRADE_SYMBOLS:
+        if symbol not in positions:
+            continue
+        try:
+            bars = momentum_guard.completed_bars(get_recent_bars(symbol, minutes=3), utc_now())
+            bar = bars[-1]
+            with db_connect() as db:
+                holding, _ = momentum_guard.position_peak(
+                    db, symbol, positions[symbol], float(bar.close), observe_only=True)
+            samples.append({"symbol": symbol, "bar_time": bar.timestamp.isoformat(),
+                            "price": float(bar.close), "_holding": holding})
+        except Exception:
+            log.warning("No opening observation for %s", symbol)
+    if samples:
+        capture_trials(samples, positions, close, warmup=True)
+
+
 def run_once():
-    sync_fills(); open_now=market_is_open(); geo=geo_snapshot(); vix=fetch_vix(); regime=market_regime_shadow(vix); maybe_log_market_regime(regime)
+    synced = sync_fills()
+    clock = trading.get_clock()
+    open_now = bool(clock.is_open)
+    geo=geo_snapshot(); vix=fetch_vix(); regime=market_regime_shadow(vix); maybe_log_market_regime(regime)
     zpta_shadow={"status":"DISABLED","shadow_only":True}
     if zpta_specialist.ZPTA_SHADOW_ENABLED:
         try:
@@ -1676,13 +1763,26 @@ def run_once():
     maybe_log_financial_leverage_shadow(fin_shadow)
     maybe_log_financial_leverage_signal(fin_shadow)
     capture_financial_leverage_outcomes(fin_shadow)
-    positions=all_positions(); rows=[]
+    positions=all_positions(strict=True); rows=[]
+    initial_positions = dict(positions)
+    samples = []
     # Rank buys so portfolio capital goes to strongest scores first.
     candidates=[]
     for sym in TRADE_SYMBOLS:
         if sym not in snaps: continue
         score,tech,ctx,va,ga=final_score(sym,snaps[sym],snaps,vix,geo)
-        decision,reason=decide(sym,score,positions.get(sym),snaps[sym]["price"])
+        holding = peak = None
+        if synced and open_now:
+            try:
+                with db_connect() as db:
+                    holding, peak = momentum_guard.position_peak(
+                        db, sym, positions.get(sym), snaps[sym]["price"])
+                if peak is not None:
+                    highs[sym] = peak
+            except Exception:
+                log.exception("Could not restore position peak for %s", sym)
+        decision,reason=decide(sym,score,positions.get(sym),snaps[sym]["price"],
+                               datetime.fromisoformat(snaps[sym]["bar_time"]))
         audit=funnel_context(sym,score,decision,positions,open_now)
         premarket_adj=premarket_context_adjustment(sym)
         rec={**snaps[sym],"score":score,"technical":tech,"context":ctx,"premarket_adjustment":premarket_adj,"vix_adjustment":va,"geo_adjustment":ga,"decision":decision,"reason":reason,
@@ -1690,6 +1790,7 @@ def run_once():
         if audit:
             rec["_decision_event_id"]=audit["event_id"]
         rows.append(rec)
+        samples.append({**rec, "_holding": holding, "_peak": peak})
         if audit and audit.get("side") == "BUY":
             log_regime_decision_shadow(audit.get("event_id"), rec, regime)
 
@@ -1705,7 +1806,7 @@ def run_once():
                     decision_event_id=audit["event_id"],symbol=sym,side="SELL",
                     attempted=attempted,accepted=ok,gate_reason=gate,alpaca_order_id=order_id,
                 )
-                audit["final_disposition"]="ORDER_SUBMITTED" if ok else "ORDER_REJECTED"
+                audit["final_disposition"]="ORDER_SUBMITTED" if ok else ("ORDER_REJECTED" if attempted else "BLOCKED")
                 audit["gate_reason"]=gate
             else:
                 gate="MARKET_CLOSED"
@@ -1739,10 +1840,10 @@ def run_once():
                 decision_event_id=event_id,symbol=rec["symbol"],side="BUY",
                 attempted=attempted,accepted=ok,gate_reason=gate,alpaca_order_id=order_id,
             )
-            audit["final_disposition"]="ORDER_SUBMITTED" if ok else "ORDER_REJECTED"
+            audit["final_disposition"]="ORDER_SUBMITTED" if ok else ("ORDER_REJECTED" if attempted else "BLOCKED")
             audit["gate_reason"]=gate
             log_decision_funnel(**audit,decision_reason=rec["reason"])
-            if ok: positions=all_positions()
+            if ok: positions=all_positions(strict=True)
     else:
         for rec in candidates:
             event_id=rec["_decision_event_id"]
@@ -1759,6 +1860,8 @@ def run_once():
     for rec in rows:
         rec.pop("_decision_event_id",None)
     rows.sort(key=lambda x:x["score"],reverse=True)
+    if open_now:
+        capture_trials(samples, initial_positions, _aware_utc(clock.next_close))
     write_state(rows,vix,geo,regime,fin_shadow,zpta_shadow,positions,open_now)
     lead=" | ".join(f"{r['symbol']} {r['score']:.1f} {r['decision']}" for r in rows[:5])
     log.info("REGIME=%s %.0f | FIN_SHADOW=%s %.0f | ZPTA=%s score=%s action=%s | VIX=%s %.2f%%/15m | %s", regime.get("state"), float(regime.get("score") or 0), fin_shadow.get("candidate"), float(fin_shadow.get("score") or 0), zpta_shadow.get("status"), zpta_shadow.get("ensemble_score","-"), zpta_shadow.get("action","-"), f"{vix['level']:.2f}" if vix.get('level') is not None else vix['source'], vix.get('change_15m',0)*100, lead)
@@ -1803,7 +1906,7 @@ def nvdl_cycle(now, opened, close):
 
     with closing(db_connect()) as db:
         def submit(side, reason, at):
-            if side == "BUY" and not authorized:
+            if side == "BUY" and (not authorized or not sync_fills()):
                 return
             outcome = route(db, client=trading, paper=PAPER_ONLY, action=side, reason=reason,
                             opened=opened, close=close, clock=utc_now,
@@ -1865,7 +1968,11 @@ def main():
                     except Exception:
                         log.exception("NVDL evaluation failed")
                 if warmup > 0:
-                    target = now + timedelta(minutes=warmup)
+                    try:
+                        opening_observations(_aware_utc(clock.next_close))
+                    except Exception:
+                        log.exception("Opening shadow monitoring unavailable")
+                    target = now + timedelta(seconds=min(60, warmup * 60))
                     if NVDL_ENABLED:
                         from nvdl_runtime import wake_target
                         target = wake_target(now, opened, target)
@@ -1940,7 +2047,7 @@ def record_loaded_paper_code(module_code):
         "paper": PAPER_ONLY and str(getattr(trading._base_url, "value", trading._base_url)).rstrip("/") == "https://paper-api.alpaca.markets",
         "module": digest(module_code),
         "dependencies": {mod.__name__: functions(mod) for mod in
-                         (zpta_specialist, sys.modules[review_retry_decision.__module__])},
+                         (zpta_specialist, momentum_guard, momentum_trials, sys.modules[review_retry_decision.__module__])},
     }
     target = BASE_DIR / "deploy" / "state" / "paper_startup.json"
     tmp = target.with_suffix(f".{os.getpid()}.tmp")

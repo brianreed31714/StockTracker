@@ -27,6 +27,20 @@ DATE = "2026-10-16"
 BASE = datetime(2026, 10, 16, 22, 0, tzinfo=timezone.utc)
 
 
+class PublicationSafetyTests(unittest.TestCase):
+    def test_disabled_publication_never_falls_back_to_raw_git_export(self):
+        import os
+        import sync_proposals_to_git as sync
+        for root in ("", "external"):
+            with patch.dict(os.environ, {"STOCKTRACKER_RUNTIME_ROOT": root,
+                                         "STOCKTRACKER_SANITIZED_GITHUB_PUBLISH": "0"}), \
+                    patch("sys.argv", ["sync"]), patch.object(sync, "run") as run, \
+                    patch("safe_summary_publish.publish") as publish:
+                sync.main()
+                run.assert_not_called()
+                publish.assert_not_called()
+
+
 class ExchangeSessionGateTests(unittest.TestCase):
     def test_dst_and_early_close_use_exchange_calendar_not_scheduler_hour(self):
         # Nov 3 is standard time; Nov 27 is an early close.

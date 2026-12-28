@@ -10,10 +10,12 @@ The post-close pipeline writes `analysis/daily`, `analysis/evidence`,
 beneath that directory. The trading database and dashboard remain at their
 existing configured paths.
 
-The daily pipeline continues executing locally; when external output is configured,
-`sync_proposals_to_git.py` deliberately skips automatic Git commits/pushes.
-Reviewed research can be published later through an explicit, separate export,
-after scanning for confidential data and reconciling the release branch.
+With an external runtime directory, the daily sync automatically commits and
+pushes an allowlisted paper summary by default. Without the directory it can
+commit full evidence and proposals. Set `STOCKTRACKER_SANITIZED_GITHUB_PUBLISH=0`
+in the host's local environment to disable both automatic paths. Check the
+destination repository's visibility before enabling publication. Published
+summaries include paper results. Disabling sync leaves Git history intact.
 
 ## Migration procedure
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail-closed, allowlisted DAILY SUMMARY bridge for isolated StockTracker runtime.
 
-Publishes only compact numeric/enum paper-trading metrics into the PRIVATE
+Publishes only compact numeric/enum paper-trading metrics into the configured
 repository when an external STOCKTRACKER_RUNTIME_ROOT is configured. Never
 publishes positions, order IDs, raw events, logs, provider error details,
 prompts, API keys or the full AI proposal text. No brokerage/API calls.
@@ -74,9 +74,15 @@ def summary_from(report, current=None):
     if not all(isinstance(x, dict) for x in (realized, orders, decisions, inputs, zpta, fin)):
         raise ValueError("Unexpected metrics structure")
 
+    database_available = inputs.get("db_path_exists") is True and not inputs.get("db_error")
+    if not database_available:
+        # Missing or partial reads cannot attest to zero activity or flat P&L.
+        realized = orders = decisions = zpta = fin = {}
     quality = review.get("data_quality")
     if quality not in ("GOOD", "LIMITED", "INSUFFICIENT"):
         quality = "UNKNOWN"
+    if not database_available:
+        quality = "INSUFFICIENT"
     source = review.get("review_source")
     if source not in ("OPENAI", "DETERMINISTIC_FALLBACK"):
         source = "UNKNOWN"
@@ -186,7 +192,7 @@ def summary_from(report, current=None):
         "quality": quality,
         "review_source": source,
         "coverage": {
-            "database_available": bool(inputs.get("db_path_exists")) and not bool(inputs.get("db_error")),
+            "database_available": database_available,
             "dashboard_snapshot_available": bool(inputs.get("dashboard_state_exists")),
         },
         "daily": {

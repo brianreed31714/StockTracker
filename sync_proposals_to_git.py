@@ -32,14 +32,13 @@ def main():
     ap.add_argument("--message", default="Publish StockTracker proposals and performance")
     args = ap.parse_args()
 
-    # External reports are intentionally never added to the Git checkout.
-    # Publishing is a separate, explicit operation after review.
+    # An opt-out must also prevent the broader legacy export if the runtime
+    # root is absent from a scheduled task's environment.
+    if os.getenv("STOCKTRACKER_SANITIZED_GITHUB_PUBLISH", "1").strip().lower() in {"0", "false", "no", "off"}:
+        print("Reports retained locally. Automatic Git publication disabled.")
+        return
     if os.getenv("STOCKTRACKER_RUNTIME_ROOT", "").strip():
-        if os.getenv("STOCKTRACKER_SANITIZED_GITHUB_PUBLISH", "1").strip().lower() in {"0", "false", "no", "off"}:
-            print("External reports retained locally; sanitized summary export explicitly disabled.")
-            return
-        # Explicitly approved 2026-10-19: deliver ONLY the allowlisted private
-        # performance summary. Never copy raw external evidence/proposals/logs.
+        # Never copy raw external evidence, proposals or logs.
         from safe_summary_publish import publish
         try:
             summary = publish(Path(os.getenv("STOCKTRACKER_RUNTIME_ROOT")), commit=True)
