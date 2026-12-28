@@ -13,6 +13,7 @@ from statistics import median
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
+from research.exit_attribution import summarize_exits
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env.config")
@@ -56,10 +57,8 @@ def day_bounds(date_text: str):
     return start_local.astimezone(timezone.utc).isoformat(), end_local.astimezone(timezone.utc).isoformat()
 
 def rows(conn, sql, params=()):
-    try:
-        return [dict(r) for r in conn.execute(sql, params)]
-    except Exception:
-        return []
+    # Let build() mark coverage unavailable on database errors.
+    return [dict(r) for r in conn.execute(sql, params)]
 
 def summarize_decisions(items):
     by_symbol = defaultdict(list)
@@ -148,6 +147,10 @@ def summarize_realized(items):
         "wins": len(wins),
         "losses": len(losses),
         "win_rate_pct": round(len(wins) / len(vals) * 100.0, 2) if vals else None,
+        "gross_wins_usd": round(sum(wins), 2),
+        "gross_losses_usd": round(sum(losses), 2),
+        "profit_factor": round(sum(wins) / -sum(losses), 4) if losses else None,
+        "usd_per_close": round(sum(vals) / len(vals), 2) if vals else None,
         "avg_win": round(sum(wins) / len(wins), 2) if wins else None,
         "avg_loss": round(sum(losses) / len(losses), 2) if losses else None,
         "best_trade": round(max(vals), 2) if vals else None,
@@ -340,6 +343,8 @@ def build(date_text: str):
     zpta_trades = []
     db_error = None
     nvdl = None
+    trials = {"status": "NO_OBSERVATIONS"}
+    conn = None
     if DB_PATH.exists():
         try:
             conn = sqlite3.connect(DB_PATH)
@@ -370,15 +375,27 @@ def build(date_text: str):
                 zpta_predictions = rows(conn, "SELECT * FROM zpta_predictions WHERE created_ts>=? AND created_ts<? ORDER BY created_ts", (start_utc, end_utc))
             if table_exists(conn, "zpta_shadow_trades"):
                 zpta_trades = rows(conn, "SELECT * FROM zpta_shadow_trades WHERE entry_ts>=? AND entry_ts<? ORDER BY entry_ts", (start_utc, end_utc))
+            try:
+                from research.momentum_trials import summary
+                trials = summary(conn, date_text, {
+                    "stop": float(os.getenv("STOP_LOSS_PCT", ".02")),
+                    "take": float(os.getenv("TAKE_PROFIT_PCT", ".03")),
+                    "activation": float(os.getenv("TRAILING_STOP_ACTIVATION_PCT", ".01")),
+                    "trail": float(os.getenv("TRAILING_STOP_PCT", ".0125")),
+                })
+            except Exception:
+                trials = {"status": "UNAVAILABLE"}
             if table_exists(conn, "nvdl_decisions"):
                 try:
                     from nvdl_eod import summarize
                     nvdl = summarize(conn, start_utc, end_utc)
                 except Exception:
                     nvdl = {"status": "evidence unavailable"}
-            conn.close()
         except Exception as exc:
-            db_error = str(exc)
+            db_error = type(exc).__name__
+        finally:
+            if conn is not None:
+                conn.close()
 
     state = safe_json(STATE_PATH, {}) or {}
     geo = safe_json(GEO_FEED_PATH, {}) or {}
@@ -476,6 +493,8 @@ def build(date_text: str):
         "decisions": summarize_decisions(decisions),
         "orders": summarize_orders(orders),
         "realized": summarize_realized(realized),
+        "momentum_shadow_trials": trials,
+        "paper_exit_attribution": summarize_exits(realized, fills, orders) if DB_PATH.exists() and not db_error else None,
         "fills": {"rows": len(fills)},
         "decision_funnel_rows": len(funnel),
         "order_attempt_rows": len(order_attempts),

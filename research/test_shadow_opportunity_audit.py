@@ -44,6 +44,26 @@ class ResearchAuditTests(unittest.TestCase):
         self.assertNotEqual(ids[1], ids[2])
         self.assertIn("not independent", output["independence_warning"])
 
+    def test_only_first_unconverted_episode_counts(self):
+        ds = [self.d(i, 100) for i in range(75)]
+        events = [self.gate(1), self.gate(2, status="ORDER_ACCEPTED"),
+                  self.gate(20), self.gate(21)]
+        result = analyze(ds, events)
+        self.assertEqual(result["missed_buy_episode_count"], 1)
+        self.assertEqual(result["missed_buy_forward_summary"]["5"]["event_observations"], 1)
+
+    def test_missing_decision_cannot_borrow_next_minute(self):
+        ds = [self.d(0, "nan"), self.d(1, 90), self.d(5, 110)]
+        result = analyze(ds, [self.gate(0)])
+        self.assertIsNone(result["events"][0]["entry_observation"])
+
+    def test_no_early_horizon_or_exit_across_missing_path(self):
+        ds = [self.d(0, 100), self.d(5, 110), self.d(6, 99), self.d(61, 102)]
+        result = analyze(ds, [self.gate(0)])
+        event = result["events"][0]
+        self.assertEqual(event["forward_gross_pct"]["5"], -1)
+        self.assertIsNone(event["trailing_exit_60m"])
+
     def test_cost_assumptions_are_not_claimed_as_fills(self):
         ds = [self.d(i, 100 + i * 0.1) for i in range(70)]
         result = analyze(ds, [self.gate(0)], cost_bps=5)

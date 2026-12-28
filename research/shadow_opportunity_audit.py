@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,26 +40,28 @@ def pct(after, before):
 
 
 def nearest_baseline(rows, event_time):
-    if not rows:
-        return None
-    return min(rows, key=lambda r: abs((r["_ts"] - event_time).total_seconds()))
+    # The decision and gate can be logged in either order within one scan.
+    # Never substitute a different minute when the decision is missing.
+    candidates = [r for r in rows if abs(r["_ts"] - event_time) <= timedelta(seconds=5)]
+    return min(candidates, key=lambda r: abs(r["_ts"] - event_time), default=None)
 
 
 def forward_price(rows, start_time, minutes):
     target = start_time + timedelta(minutes=minutes)
-    # Prefer the first observation at or after the horizon. Allow a 30-second
-    # clock offset before, and at most a two-minute gap after the horizon.
-    options = [r for r in rows if target - timedelta(seconds=30) <= r["_ts"]
-               <= target + timedelta(minutes=2)]
-    return min(options, key=lambda r: abs((r["_ts"] - target).total_seconds())) if options else None
+    return next((r for r in rows if target <= r["_ts"] <= target + timedelta(minutes=2)), None)
 
 
 def shadow_exit(rows, start_time, entry, *, trailing=False):
-    """Counterfactual sampled-close exit, capped to 60 minutes within one session."""
-    end = start_time + timedelta(minutes=60)
-    future = [r for r in rows if start_time < r["_ts"] <= end]
-    if not future or future[-1]["_ts"] < end - timedelta(seconds=30):
-        return None  # No complete horizon: do not pretend a trade closed.
+    """Require a complete sampled path through the first observation at/after 60m."""
+    end = forward_price(rows, start_time, 60)
+    if not end:
+        return None
+    future = [r for r in rows if start_time < r["_ts"] <= end["_ts"]]
+    previous = start_time
+    for r in future:
+        if r["_ts"] - previous > timedelta(minutes=2):
+            return None
+        previous = r["_ts"]
     peak = entry
     activated = False
     for r in future:
@@ -76,6 +79,8 @@ def shadow_exit(rows, start_time, entry, *, trailing=False):
 
 
 def analyze(decisions, funnel, cost_bps=ONE_WAY_COST_BPS):
+    if not 0 <= cost_bps <= 100:
+        raise ValueError("Invalid cost assumption")
     by_symbol = defaultdict(list)
     for row in decisions:
         try:
@@ -83,7 +88,7 @@ def analyze(decisions, funnel, cost_bps=ONE_WAY_COST_BPS):
             price = float(row["price"])
         except (ValueError, TypeError, KeyError):
             continue
-        if price <= 0:
+        if not math.isfinite(price) or price <= 0:
             continue
         by_symbol[row.get("symbol", "")].append({"_ts": ts, "_price": price, "score": row.get("score")})
     for rows in by_symbol.values():
@@ -91,7 +96,7 @@ def analyze(decisions, funnel, cost_bps=ONE_WAY_COST_BPS):
 
     events = []
     last_episode = {}
-    for gate in sorted(funnel, key=lambda r: r.get("ts", "")):
+    for gate in sorted(funnel, key=lambda r: timestamp(r["ts"])):
         if gate.get("side") not in {"BUY", "SELL"}:
             continue
         ts = timestamp(gate["ts"])
@@ -119,11 +124,12 @@ def analyze(decisions, funnel, cost_bps=ONE_WAY_COST_BPS):
             "fixed_exit_60m": None,
             "trailing_exit_60m": None,
         }
-        if base is not None and abs((base["_ts"] - ts).total_seconds()) <= 90:
+        if base is not None:
+            start = max(ts, base["_ts"])
             entry = base["_price"]
             result["entry_observation"] = entry
             for horizon in HORIZONS:
-                later = forward_price(rows, ts, horizon)
+                later = forward_price(rows, start, horizon)
                 gross = round(pct(later["_price"], entry), 4) if later else None
                 result["forward_gross_pct"][str(horizon)] = gross
                 # Cost sensitivity only, not an actual spread/slippage measurement.
@@ -132,13 +138,24 @@ def analyze(decisions, funnel, cost_bps=ONE_WAY_COST_BPS):
                 )
             if side == "BUY":
                 for attr, trailing in (("fixed_exit_60m", False), ("trailing_exit_60m", True)):
-                    outcome = shadow_exit(rows, ts, entry, trailing=trailing)
+                    outcome = shadow_exit(rows, start, entry, trailing=trailing)
                     if outcome is not None:
                         outcome["after_cost_pct"] = round(outcome["gross_pct"] - 2 * cost_bps / 100.0, 4)
                     result[attr] = outcome
         events.append(result)
-    missed = [e for e in events if e["side"] == "BUY" and
-              e["gate"] != "ORDER_ACCEPTED" and e["position_state"] == "NO_POSITION"]
+    # Count the first signal only, even if a later observation has better
+    # coverage. A subsequently accepted order is not a missed opportunity.
+    first = {}
+    accepted = set()
+    for event in events:
+        if event["side"] != "BUY":
+            continue
+        episode = event["episode_id"]
+        if event["gate"] == "ORDER_ACCEPTED":
+            accepted.add(episode)
+        if event["position_state"] == "NO_POSITION":
+            first.setdefault(episode, event)
+    missed = [event for episode, event in first.items() if episode not in accepted]
     sample_summary = {}
     for minutes in HORIZONS:
         cohort = [e["forward_after_cost_pct"][str(minutes)] for e in missed
@@ -158,6 +175,8 @@ def analyze(decisions, funnel, cost_bps=ONE_WAY_COST_BPS):
         "portfolio_daily_return_pct": None,
         "portfolio_return_status": "UNVERIFIABLE_NO_START_END_EQUITY",
         "events": events,
+        "missed_buy_episode_count": len(missed),
+        "missed_buy_first_events": missed,
         "missed_buy_forward_summary": sample_summary,
     }
 

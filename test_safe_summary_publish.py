@@ -49,6 +49,14 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(json.loads(rendered)["daily"]["realized_pnl_usd"], 84.98)
         self.assertEqual(json.loads(rendered)["one_percent_goal"]["daily_portfolio_return_pct"], None)
 
+    def test_failed_read_cannot_publish_apparent_profit_or_zero(self):
+        report = fixture()
+        report["metrics"]["coverage"]["db_error"] = "OperationalError"
+        result = bridge.summary_from(report)
+        self.assertFalse(result["coverage"]["database_available"])
+        self.assertIsNone(result["daily"]["realized_pnl_usd"])
+        self.assertIsNone(result["daily"]["closed_trades"])
+
     def test_reject_non_paper_or_date_mismatch(self):
         report = fixture()
         report["metrics"]["paper_only"] = False

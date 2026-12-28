@@ -81,7 +81,9 @@ Future dashboard releases must remain read-only.
 - Durable/sanitized summary: `analysis/performance/latest.json`, `analysis/performance/latest.md`
 - Proposals: `analysis/proposals/`
 
-A fresh ChatGPT session should use this file plus `analysis/performance/latest.*` and `analysis/proposals/REVIEW.md` to understand the project.
+For the isolated runtime, start with [the dated paper summaries](analysis/performance/README.md).
+The older full reports and proposal text in this checkout may describe earlier sessions.
+Review [the publication settings](RUNTIME_REPORT_MIGRATION.md) before syncing any evidence.
 
 
 ## Shadow market research
