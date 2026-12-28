@@ -1,0 +1,17 @@
+{
+  "proposal_id": "P-STOCK-20261228-01",
+  "status": "READY_TO_DEPLOY",
+  "commit": "f71dca493cdd4da8352271b30faaeb4f58bac598",
+  "components": [
+    "trader",
+    "geo_feed",
+    "dashboard"
+  ],
+  "files": {
+    "trader": "momentum_trader_v1_10_runtime_audit.py",
+    "geo_feed": "xom_geo_feed_v1_1_agentic.py",
+    "dashboard": "momentum_dashboard_v1_3_agentic.py"
+  },
+  "approval": "Approved merge and Windows paper deployment of PR #62 for STOCK-39.",
+  "purpose": "STOCK-39 paper safeguards and local comparisons. Preserve existing paper caps and keep experimental rules outside order routing."
+}
