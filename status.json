@@ -8,18 +8,23 @@
   "disk_dependencies_sha256": "e486b49b09c467de0160f244ba49cc757ceac371aea39cec3424b704f644e3b2",
   "eod_notification_receipt": {
     "device_delivery_verified": false,
-    "provider_accepted": false,
-    "provider_status": "UNVERIFIED"
+    "observed_at_utc": "2026-12-29T21:36:29.512553+00:00",
+    "provider_accepted": true,
+    "provider_status": "API_ACCEPTED",
+    "review_date": "2026-12-29",
+    "review_sha256": "35a09f6afe84db89ea04d76d588c4d14eefd1f3068f7b734ab54e704818e3837",
+    "source_commit": "816cd3df41c7a68bc06da2171cd58076d6ed9421",
+    "summary_blob_sha": "43583925396161d349f34d911abce4ac319dd61e"
   },
-  "git_head": "73b981868b42e4c3a878917df44923dcdc9c9b2b",
+  "git_head": "816cd3df41c7a68bc06da2171cd58076d6ed9421",
   "in_memory_trader_digest_verified": false,
   "loaded_dependencies_verified": false,
-  "observed_at_utc": "2026-12-29T21:35:33.961896+00:00",
+  "observed_at_utc": "2026-12-29T21:36:30.010471+00:00",
   "post_sync_eod_verified": false,
   "process_identity_observed": true,
-  "processes_stable": true,
+  "processes_stable": false,
   "project": "StockTracker",
   "schema": "stocktracker_windows_attestation_v1",
   "source_code_synced": true,
-  "state": "HOST_PROCESSES_STABLE_SOURCE_ONLY"
+  "state": "CODE_SYNCED_PROCESS_OBSERVED"
 }
