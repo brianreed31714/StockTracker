@@ -1,0 +1,30 @@
+name: Offline resolver audit
+on:
+  pull_request:
+    paths:
+      - 'analysis/resolver_audit.py'
+      - 'tests/test_resolver_audit.py'
+      - 'tests/resolver_10516.txt'
+      - '.github/workflows/resolver-audit.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'analysis/resolver_audit.py'
+      - 'tests/test_resolver_audit.py'
+      - 'tests/resolver_10516.txt'
+      - '.github/workflows/resolver-audit.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -B -m unittest discover -s tests -p test_resolver_audit.py -v
